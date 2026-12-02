@@ -29,10 +29,13 @@ on:
     types: [opened, synchronize, ready_for_review, edited, labeled, unlabeled]
   pull_request_review:
     types: [dismissed]
+  workflow_dispatch:
+    inputs: {pr_number: {type: number, required: true}, head_sha: {type: string, required: false}}
 permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: read, actions: write, id-token: write}
 jobs:
   gates:
     uses: agallardo55/cmig-workflows/.github/workflows/pr-gates.yml@v1
+    with: {pr_number: "${{ inputs.pr_number || 0 }}", head_sha: "${{ inputs.head_sha || '' }}"}
     secrets: inherit
 ```
 
@@ -42,10 +45,9 @@ Review that envelope before adoption; this is not the narrow workflow allowlist.
 The build caller only listens to issues/dispatch, never PR labels. PR-gates already
 calls auto-merge internally: do not install a second controller for the same events.
 
-`workflow_dispatch` review fallback uses `pr_number` and `head_sha` inputs. The
-minimal PR caller above does not expose that fallback. A production cmig-os cutover
-must retain that dispatch interface and prove its caller check names; the pilot is
-a handoff, not authorization to drop existing triggers or required checks.
+The caller retains the `workflow_dispatch` review fallback with `pr_number` and
+`head_sha` inputs. A production cmig-os cutover must prove its caller check names;
+the pilot is a handoff, not authorization to drop existing required checks.
 
 ## Secrets and trust boundary
 
