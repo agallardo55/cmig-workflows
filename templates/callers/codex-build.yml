@@ -1,0 +1,14 @@
+name: codex-build
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      batch: {type: boolean, default: true}
+      fix_pr: {type: string, default: ''}
+permissions: {contents: read, issues: read, pull-requests: read, id-token: write}
+jobs:
+  builder:
+    uses: agallardo55/cmig-workflows/.github/workflows/codex-build.yml@v1
+    with: {batch: "${{ inputs.batch || false }}", fix_pr: "${{ inputs.fix_pr || '' }}"}
+    secrets: inherit

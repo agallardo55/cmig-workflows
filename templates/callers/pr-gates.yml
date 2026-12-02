@@ -1,0 +1,11 @@
+name: pr-gates
+on:
+  pull_request:
+    types: [opened, synchronize, ready_for_review, edited, labeled, unlabeled]
+  pull_request_review:
+    types: [dismissed]
+permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: read, actions: write, id-token: write}
+jobs:
+  gates:
+    uses: agallardo55/cmig-workflows/.github/workflows/pr-gates.yml@v1
+    secrets: inherit

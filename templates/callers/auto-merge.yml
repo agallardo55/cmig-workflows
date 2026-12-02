@@ -1,0 +1,12 @@
+name: auto-merge
+on:
+  pull_request_target:
+    types: [opened, synchronize, reopened, ready_for_review, converted_to_draft, labeled, unlabeled, edited]
+  workflow_run:
+    workflows: [pr-gates]
+    types: [completed]
+permissions: {contents: write, pull-requests: write, issues: write, checks: read}
+jobs:
+  merge:
+    uses: agallardo55/cmig-workflows/.github/workflows/auto-merge.yml@v1
+    secrets: inherit
