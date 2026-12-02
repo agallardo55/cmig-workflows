@@ -4,8 +4,11 @@ on:
     types: [opened, synchronize, ready_for_review, edited, labeled, unlabeled]
   pull_request_review:
     types: [dismissed]
+  workflow_dispatch:
+    inputs: {pr_number: {type: number, required: true}, head_sha: {type: string, required: false}}
 permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: read, actions: write, id-token: write}
 jobs:
   gates:
     uses: agallardo55/cmig-workflows/.github/workflows/pr-gates.yml@v1
+    with: {pr_number: "${{ inputs.pr_number || 0 }}", head_sha: "${{ inputs.head_sha || '' }}"}
     secrets: inherit
