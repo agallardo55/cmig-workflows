@@ -70,6 +70,11 @@ to an untrusted app checkout. Keep the sandbox and trusted publish staging intac
 
 ## Pin and release
 
+Published `v1` resolves to merged, CI-green commit
+`2500d3239abb9a43344635b8eaccea2e537b7c39`:
+https://github.com/agallardo55/cmig-workflows/releases/tag/v1 .
+The later caller-fallback documentation improvement does not move that tag.
+
 `v1` is an immutable release pin, never a moving major-version alias. After the
 bootstrap PR passes validation and Claude review, merge it through the written
 rules, then tag that reviewed commit with `git tag v1 <full-reviewed-sha>` and
