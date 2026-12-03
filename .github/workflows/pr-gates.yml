@@ -1,0 +1,571 @@
+# Extracted from agallardo55/cmig-os@5595119e421c69e2cc363045e33640b179f2a70f:.github/workflows/pr-gates.yml
+name: pr-gates
+run-name: '${{ github.event_name == ''workflow_dispatch'' && format(''claude-stall review PR #{0}'', inputs.pr_number) || github.event.pull_request.title }}'
+permissions:
+  contents: read
+concurrency:
+  group: shared-${{ github.workflow }}-pr-${{ github.event.pull_request.number || inputs.pr_number }}-${{ github.event_name == 'workflow_dispatch' && 'claude-dispatch' || (github.event_name
+    == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) && 'code' || ((github.event.action == 'edited' && github.event.changes.body
+    != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam","needs-decision","grok:passed"]'),
+    github.event.label.name)) || (github.event_name == 'pull_request_review')) && 'decision' || github.run_id }}
+  cancel-in-progress: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) }}
+env:
+  CLAUDE_REVIEW_MODEL: claude-sonnet-5-5
+jobs:
+  readiness-check:
+    name: ${{ (((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited' &&
+      github.event.changes.body != null))) && !github.event.pull_request.draft && 'readiness-check' || 'readiness-check (not needed)' }}
+    if: (((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited' && github.event.changes.body
+      != null))) && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.pull_request.base.sha }}
+        persist-credentials: false
+        fetch-depth: 0
+    - name: Save trusted guard
+      run: cp scripts/codex_build.py "$RUNNER_TEMP/codex_build.py"
+    - name: Inspect PR snapshot
+      env:
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        GH_TOKEN: ${{ github.token }}
+      run: '# Checkout uses persist-credentials: false, so authenticate only this fetch.
+
+        auth="$(printf ''x-access-token:%s'' "$GH_TOKEN" | base64 -w0)"
+
+        printf ''%s\n'' "::add-mask::${auth}"
+
+        git -c http.extraheader="AUTHORIZATION: basic ${auth}" fetch origin "refs/pull/$PR_NUMBER/head"
+
+        unset auth
+
+        git checkout --detach FETCH_HEAD
+
+        '
+    - name: Validate rollback, backup and SQL
+      env:
+        PR_BODY: ${{ github.event.pull_request.body }}
+        BASE_SHA: ${{ github.event.pull_request.base.sha }}
+      run: python3 "$RUNNER_TEMP/codex_build.py" readiness
+  ci:
+    name: ci
+    if: (github.event_name == 'pull_request' || github.event_name == 'pull_request_review') && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      checks: read
+      actions: read
+    env:
+      CI_MODE: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) && 'run' || 'confirm' }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Confirm a successful ci check already exists on this head
+      if: ${{ env.CI_MODE == 'confirm' }}
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        RUN_ID: ${{ github.run_id }}
+      run: python3 scripts/require_prior_ci.py
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      if: ${{ env.CI_MODE == 'run' }}
+      with:
+        node-version: '24'
+        cache: npm
+    - run: npm ci
+      if: ${{ env.CI_MODE == 'run' }}
+    - run: npm run lint
+      if: ${{ env.CI_MODE == 'run' }}
+    - run: npm test
+      if: ${{ env.CI_MODE == 'run' }}
+    - run: npm run build
+      if: ${{ env.CI_MODE == 'run' }}
+    - name: Builder and gate regression tests
+      if: ${{ env.CI_MODE == 'run' }}
+      run: python3 -m unittest discover -s tests -v
+  codex-sandbox:
+    name: ${{ ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action))) && !github.event.pull_request.draft &&
+      'codex-sandbox' || 'codex-sandbox (not needed)' }}
+    if: ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action))) && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+        fetch-depth: 2
+    - name: Scope - did the sandbox, builder, a workflow or package files change?
+      id: scope
+      run: "set -uo pipefail\n# pull_request checkouts are the merge commit: HEAD^1 is the base tip.\nif ! files=\"$(git diff --name-only HEAD^1 HEAD)\"; then\n  echo \"Could not diff\
+        \ against the base; running the full sandbox check.\"\n  echo \"run=true\" >> \"$GITHUB_OUTPUT\"; exit 0\nfi\nif printf '%s\\n' \"$files\" | grep -qE '^(\\.github/|scripts/codex_|package(-lock)?\\\
+        .json$)'; then\n  echo \"run=true\" >> \"$GITHUB_OUTPUT\"\nelse\n  echo \"No sandbox, builder, workflow or package change in this PR; skipping the sandbox exercise.\"\n  echo\
+        \ \"run=false\" >> \"$GITHUB_OUTPUT\"\nfi\n"
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      if: steps.scope.outputs.run == 'true'
+      with:
+        node-version: '24'
+    - name: Install Codex CLI
+      if: steps.scope.outputs.run == 'true'
+      run: npm install -g @openai/codex
+    - name: Runner PATH includes a dir codex-agent could write (the original failure)
+      if: steps.scope.outputs.run == 'true'
+      run: 'ls -ld /opt/hostedtoolcache "$(dirname "$(command -v node)")"
+
+        echo "runner PATH: $PATH"
+
+        '
+    - name: Sandbox setup and fail-closed checks pass
+      if: steps.scope.outputs.run == 'true'
+      run: bash scripts/codex_agent_sandbox.sh setup
+    - name: Tools run as codex-agent from root-owned /opt/codex-tools
+      if: steps.scope.outputs.run == 'true'
+      run: 'set -euo pipefail
+
+        bash scripts/codex_agent_sandbox.sh exec sh -c ''id -un; echo "PATH=$PATH"; command -v codex node npm git python3; codex --version; node --version; npm --version''
+
+        test "$(bash scripts/codex_agent_sandbox.sh exec sh -c ''id -un'' | tail -n1)" = codex-agent
+
+        '
+    - name: codex-agent writes stay inside the sandbox (read-only root, private /tmp)
+      if: steps.scope.outputs.run == 'true'
+      run: "set -euo pipefail\nnode_dir=\"$(dirname \"$(readlink -f \"$(command -v node)\")\")\"\nbash scripts/codex_agent_sandbox.sh exec sh -c '\n  for d in \"$@\"; do\n    if touch\
+        \ \"$d/.codex-planted\" 2>/dev/null; then echo \"::error::codex-agent could write $d\"; exit 1; fi\n    echo \"write refused in $d\"\n  done\n  touch \"$HOME/ok\" /tmp/.codex-private'\
+        \ sh /opt /opt/hostedtoolcache \"$node_dir\" /usr/local/bin /usr/share /var/tmp /mnt\ntest ! -e /tmp/.codex-private\nsudo test -e /home/codex-agent/ok\n"
+    - name: Checks fail closed on a writable PATH dir, a replaceable entry, or readable runner HOME
+      if: steps.scope.outputs.run == 'true'
+      run: "set -uo pipefail\nexpect_fail() {\n  if bash scripts/codex_agent_sandbox.sh verify; then echo \"::error::verify passed after: $1\"; exit 1; fi\n  echo \"verify refused as\
+        \ expected after: $1\"\n}\nbin=/opt/codex-tools/node/bin\nsudo chmod o+w \"$bin\"; expect_fail \"world-writable $bin\"; sudo chmod o-w \"$bin\"\nsudo chown codex-agent \"$bin/codex\"\
+        ; expect_fail \"codex-agent owns $bin/codex\"; sudo chown root \"$bin/codex\"\nsudo ln -s /opt/hostedtoolcache \"$bin/planted\"; expect_fail \"symlink into the toolcache\"; sudo\
+        \ rm \"$bin/planted\"\nchmod 0755 \"$HOME\"; expect_fail \"readable runner HOME\"; chmod 0700 \"$HOME\"\nbash scripts/codex_agent_sandbox.sh verify\n"
+  review:
+    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize"]'), github.event.action))))
+      && !github.event.pull_request.draft && 'review' || 'review (not needed)' }}
+    needs:
+    - ci
+    if: (!cancelled() && !contains(needs.*.result, 'failure') && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize"]'),
+      github.event.action)))) && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+    - name: Check out the loader from the default branch (not the PR)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: .ci-base
+        persist-credentials: false
+        sparse-checkout: .github/actions
+    - name: Load Claude OAuth token (Infisical /CI via OIDC, optional)
+      id: oauth
+      continue-on-error: true
+      uses: ./.ci-base/.github/actions/infisical-secrets
+      with:
+        keys: CLAUDE_CODE_OAUTH_TOKEN
+    - name: Load shared CI keys (Infisical /CI via OIDC, fail-closed)
+      id: ci-keys
+      if: steps.oauth.outcome != 'success'
+      uses: ./.ci-base/.github/actions/infisical-secrets
+      with:
+        keys: ANTHROPIC_API_KEY
+    - name: Require a Claude credential
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        ANTHROPIC_API_KEY: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
+      run: "if [ -z \"$CLAUDE_CODE_OAUTH_TOKEN\" ] && [ -z \"$ANTHROPIC_API_KEY\" ]; then\n  echo \"::error::Claude review unavailable: add CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY\
+        \ to Infisical CMIG Shared prod /CI.\"\n  exit 1\nfi\nif [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then\n  echo \"Using CLAUDE_CODE_OAUTH_TOKEN.\"\nelse\n  echo \"Using ANTHROPIC_API_KEY.\"\
+        \nfi\n"
+    - name: Install Claude sandbox dependencies
+      run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
+    - name: Claude PR review
+      id: claude
+      uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+      with:
+        allowed_bots: cursor
+        claude_code_oauth_token: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        anthropic_api_key: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
+        prompt: "REPO: ${{ github.repository }}\nPR NUMBER: ${{ github.event.pull_request.number }}\n\nYou are the code reviewer for this pull request. The PR branch is already\nchecked\
+          \ out in the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view` and `gh pr diff` to read the PR, and\n`gh issue view <issue-number> --comments`\
+          \ to read the linked issue (e.g. the\none in \"Fixes #N\" or \"Closes #N\") including its acceptance criteria.\n\nReview the diff against the repo's CLAUDE.md/AGENTS.md rules.\
+          \ Check:\n1. Hard Rules compliance (no secrets, D1 changes via migrations/ only, strict TS)\n2. Does the code match the spec on the linked GitHub issue?\n3. Bugs, edge cases,\
+          \ security issues (esp. anything near Stripe/auth)\n4. If it claims \"Touches money/auth/data: No\", verify that's true\n5. Apply docs/bot-delegation-standard.md: verify risk\
+          \ tests, access-widening\n   tests, backup before DB changes, written rollback, non-destructive scope,\n   and the five owner-only areas. High tier alone is not an owner gate.\n\
+          \nHow to post:\n- Use `mcp__github_inline_comment__create_inline_comment` (with `confirmed: true`)\n  for specific line-level issues.\n- Finish with exactly one summary review\
+          \ using\n    `gh pr review ${{ github.event.pull_request.number }} --comment --body \"...\"`.\n  Never approve, request changes, merge, or write labels. If the review is\n\
+          \  refused, post the same summary with `gh pr comment` instead.\n- Lead with \"In plain English:\" (what the PR does, risk, verdict).\n- Include exactly one `Reviewed commit:\
+          \ <full current head SHA>` line;\n  read the current head with `gh pr view --json headRefOid`.\n- For blocking findings, list every required fix and end with the exact\n  standalone\
+          \ line: Changes requested.\n- Otherwise end with the exact standalone line: No changes are requested.\n  The trusted workflow, not the model, adds or clears claude:changes.\n\
+          - Only post GitHub comments/reviews. Do not push commits or edit files.\n"
+        claude_args: '--model ${{ env.CLAUDE_REVIEW_MODEL }}
+
+          --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr review * --comment *),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue
+          view:*)"
+
+          --disallowedTools "Bash(gh pr review *--request-changes*),Bash(gh pr review *--approve*),Bash(gh pr review * -a*),Bash(gh pr merge:*)"
+
+          '
+    - name: Record Claude usage (CMIG OS)
+      if: always() && steps.claude.outputs.execution_file != '' && hashFiles('.ci-base/.github/actions/cmig-usage/action.yml') != ''
+      continue-on-error: true
+      uses: ./.ci-base/.github/actions/cmig-usage
+      with:
+        kind: claude
+        file: ${{ steps.claude.outputs.execution_file }}
+        pr: ${{ github.event.pull_request.number }}
+        expect-model: ${{ env.CLAUDE_REVIEW_MODEL }}
+  claude-labels:
+    needs:
+    - review
+    - claude-review-dispatch
+    if: "always() && !cancelled() && (contains(fromJSON('[\"success\",\"failure\"]'), needs.review.result) ||\n contains(fromJSON('[\"success\",\"failure\"]'), needs.claude-review-dispatch.result)\
+      \ ||\n github.event_name == 'pull_request_review')"
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        persist-credentials: false
+        sparse-checkout: scripts
+    - name: Reconcile the current-head Claude stop label (trusted code only)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number || inputs.pr_number }}
+      run: python3 scripts/claude_verdict.py
+  claude-review-dispatch:
+    name: claude-review-dispatch
+    if: github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: read
+      id-token: write
+    outputs:
+      reviewed: ${{ steps.done.outputs.reviewed }}
+      number: ${{ steps.pr.outputs.number }}
+      head_sha: ${{ steps.pr.outputs.head_sha }}
+    steps:
+    - name: Resolve the PR (open, non-draft, same repo, no claude[bot] review on head)
+      id: pr
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ inputs.pr_number }}
+        WANT_SHA: ${{ inputs.head_sha }}
+        ALLOWED_BASES: '["main"]'
+      run: "set -euo pipefail\npr_json=\"$(gh api \"repos/$REPO/pulls/$PR_NUMBER\")\"\nfield() { printf '%s' \"$pr_json\" | jq -r \"$1\"; }\nsha=\"$(field .head.sha)\"\nreason=\"\"\n\
+        if [ \"$(field .state)\" != open ]; then reason=\"PR is not open\"\nelif [ \"$(field .draft)\" = true ]; then reason=\"PR is a draft\"\nelif [ \"$(field .head.repo.full_name)\"\
+        \ != \"$REPO\" ]; then reason=\"head is not in this repo\"\nelif ! printf '%s' \"$ALLOWED_BASES\" | jq -e --arg b \"$(field .base.ref)\" 'index($b) != null' >/dev/null; then\
+        \ reason=\"base $(field .base.ref) is not reviewed\"\nelif [ -n \"$WANT_SHA\" ] && [ \"$WANT_SHA\" != \"$sha\" ]; then reason=\"head moved to ${sha:0:12}\"\nelif [ -n \"$(gh\
+        \ api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100\" --jq \".[] | select(.user.login == \\\"claude[bot]\\\" and .commit_id == \\\"$sha\\\") | .id\")\" ]; then\
+        \ reason=\"claude[bot] already reviewed ${sha:0:12}\"\nfi\necho \"number=$PR_NUMBER\" >> \"$GITHUB_OUTPUT\"\necho \"head_sha=$sha\" >> \"$GITHUB_OUTPUT\"\nif [ -n \"$reason\"\
+        \ ]; then\n  echo \"run=false\" >> \"$GITHUB_OUTPUT\"\n  echo \"::notice::claude-stall review skipped for PR #$PR_NUMBER: $reason\"\nelse\n  echo \"run=true\" >> \"$GITHUB_OUTPUT\"\
+        \n  echo \"claude-stall review for PR #$PR_NUMBER at ${sha:0:12}\"\nfi\n"
+    - name: Check out the PR head (data only; nothing from it is executed)
+      if: steps.pr.outputs.run == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ steps.pr.outputs.head_sha }}
+        fetch-depth: 0
+    - name: Check out the loader from the default branch (not the PR)
+      if: steps.pr.outputs.run == 'true'
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: .ci-base
+        persist-credentials: false
+        sparse-checkout: .github/actions
+    - name: Load Claude OAuth token (Infisical /CI via OIDC, optional)
+      id: oauth
+      if: steps.pr.outputs.run == 'true'
+      continue-on-error: true
+      uses: ./.ci-base/.github/actions/infisical-secrets
+      with:
+        keys: CLAUDE_CODE_OAUTH_TOKEN
+    - name: Load shared CI keys (Infisical /CI via OIDC, fail-closed)
+      id: ci-keys
+      if: steps.pr.outputs.run == 'true' && steps.oauth.outcome != 'success'
+      uses: ./.ci-base/.github/actions/infisical-secrets
+      with:
+        keys: ANTHROPIC_API_KEY
+    - name: Require a Claude credential
+      if: steps.pr.outputs.run == 'true'
+      env:
+        CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        ANTHROPIC_API_KEY: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
+      run: "if [ -z \"$CLAUDE_CODE_OAUTH_TOKEN\" ] && [ -z \"$ANTHROPIC_API_KEY\" ]; then\n  echo \"::error::Claude review unavailable: add CLAUDE_CODE_OAUTH_TOKEN or ANTHROPIC_API_KEY\
+        \ to Infisical CMIG Shared prod /CI.\"\n  exit 1\nfi\nif [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then\n  echo \"Using CLAUDE_CODE_OAUTH_TOKEN.\"\nelse\n  echo \"Using ANTHROPIC_API_KEY.\"\
+        \nfi\n"
+    - name: Install Claude sandbox dependencies
+      run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
+    - name: Claude PR review
+      id: claude
+      if: steps.pr.outputs.run == 'true'
+      uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
+      with:
+        allowed_bots: cursor
+        claude_code_oauth_token: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
+        anthropic_api_key: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
+        prompt: "REPO: ${{ github.repository }}\nPR NUMBER: ${{ steps.pr.outputs.number }}\n\nYou are the code reviewer for this pull request. The PR branch is already\nchecked out in\
+          \ the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view` and `gh pr diff` to read the PR, and\n`gh issue view <issue-number> --comments`\
+          \ to read the linked issue (e.g. the\none in \"Fixes #N\" or \"Closes #N\") including its acceptance criteria.\n\nReview the diff against the repo's CLAUDE.md/AGENTS.md rules.\
+          \ Check:\n1. Hard Rules compliance (no secrets, D1 changes via migrations/ only, strict TS)\n2. Does the code match the spec on the linked GitHub issue?\n3. Bugs, edge cases,\
+          \ security issues (esp. anything near Stripe/auth)\n4. If it claims \"Touches money/auth/data: No\", verify that's true\n5. Apply docs/bot-delegation-standard.md: verify risk\
+          \ tests, access-widening\n   tests, backup before DB changes, written rollback, non-destructive scope,\n   and the five owner-only areas. High tier alone is not an owner gate.\n\
+          \nHow to post:\n- Inline comments are not available in this fallback run: list line-level issues\n  as `path:line - issue` bullets inside the summary review.\n- Finish with\
+          \ exactly one summary review using\n    `gh pr review ${{ steps.pr.outputs.number }} --comment --body \"...\"`.\n  Never approve, request changes, merge, or write labels. If\
+          \ the review is\n  refused, post the same summary with `gh pr comment` instead.\n- Lead with \"In plain English:\" (what the PR does, risk, verdict).\n- Include exactly one\
+          \ `Reviewed commit: <full current head SHA>` line;\n  read the current head with `gh pr view --json headRefOid`.\n- For blocking findings, list every required fix and end with\
+          \ the exact\n  standalone line: Changes requested.\n- Otherwise end with the exact standalone line: No changes are requested.\n  The trusted workflow, not the model, adds or\
+          \ clears claude:changes.\n- Only post GitHub comments/reviews. Do not push commits or edit files.\n"
+        claude_args: '--model ${{ env.CLAUDE_REVIEW_MODEL }}
+
+          --allowedTools "Bash(gh pr review * --comment *),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*)"
+
+          --disallowedTools "Bash(gh pr review *--request-changes*),Bash(gh pr review *--approve*),Bash(gh pr review * -a*),Bash(gh pr merge:*)"
+
+          '
+    - name: Record Claude usage (CMIG OS)
+      if: always() && steps.claude.outputs.execution_file != '' && hashFiles('.ci-base/.github/actions/cmig-usage/action.yml') != ''
+      continue-on-error: true
+      uses: ./.ci-base/.github/actions/cmig-usage
+      with:
+        kind: claude
+        file: ${{ steps.claude.outputs.execution_file }}
+        pr: ${{ steps.pr.outputs.number }}
+        expect-model: ${{ env.CLAUDE_REVIEW_MODEL }}
+    - name: Confirm a claude[bot] review on the head
+      id: done
+      if: steps.pr.outputs.run == 'true'
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ steps.pr.outputs.number }}
+        HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+      run: "set -euo pipefail\nif [ -n \"$(gh api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100\" --jq \".[] | select(.user.login == \\\"claude[bot]\\\" and .commit_id\
+        \ == \\\"$HEAD_SHA\\\") | .id\")\" ]; then\n  echo \"reviewed=true\" >> \"$GITHUB_OUTPUT\"\nelse\n  echo \"reviewed=false\" >> \"$GITHUB_OUTPUT\"\n  echo \"::warning::Claude\
+        \ finished but no claude[bot] review is on ${HEAD_SHA:0:12}; the stall checker will flag it.\"\nfi\n"
+  claude-review-regate:
+    name: claude-review-regate
+    needs:
+    - claude-review-dispatch
+    - claude-labels
+    if: github.event_name == 'workflow_dispatch' && needs.claude-review-dispatch.outputs.reviewed == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 3
+    permissions:
+      actions: write
+      contents: read
+    steps:
+    - name: Re-run jev-pr-risk on the PR head's pull_request run
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR_NUMBER: ${{ needs.claude-review-dispatch.outputs.number }}
+        HEAD_SHA: ${{ needs.claude-review-dispatch.outputs.head_sha }}
+        DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
+      run: "set -euo pipefail\njobs_of() { gh api \"repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100\" --jq '.jobs[] | select(.name == \"jev-pr-risk\") | .id'; }\nruns=\"\
+        $(gh api \"repos/$REPO/actions/workflows/pr-gates.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=20\" --jq '[.workflow_runs[] | select(.status == \"completed\")] | sort_by(.created_at)\
+        \ | reverse | .[].id')\"\njob_id=\"\"; run_id=\"\"\nfor id in $runs; do\n  ids=\"$(jobs_of \"$id\")\"\n  if [ -n \"$ids\" ]; then job_id=\"$(head -n1 <<<\"$ids\")\"; run_id=\"\
+        $id\"; break; fi\ndone\nif [ -z \"$job_id\" ]; then\n  echo \"::notice::No completed pull_request run with a jev-pr-risk job for ${HEAD_SHA:0:12}; nothing re-run.\"\nelse\n \
+        \ gh api -X POST \"repos/$REPO/actions/jobs/$job_id/rerun\" >/dev/null\n  echo \"Re-ran jev-pr-risk job $job_id (run $run_id) for ${HEAD_SHA:0:12}.\"\nfi\n"
+  jev-pr-risk:
+    continue-on-error: true
+    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
+      github.event.action)) || (github.event.action == 'edited' && github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam"]'),
+      github.event.label.name)) || (github.event_name == 'pull_request_review')))) && !github.event.pull_request.draft && 'jev-pr-risk' || 'jev-pr-risk (not needed)' }}
+    needs:
+    - readiness-check
+    - ci
+    - codex-sandbox
+    - review
+    if: (!cancelled() && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
+      github.event.action)) || (github.event.action == 'edited' && github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam"]'),
+      github.event.label.name)) || (github.event_name == 'pull_request_review')))) && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Check out the classifier from the default branch (not the PR)
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        path: .ci-base
+        persist-credentials: false
+        sparse-checkout: scripts
+    - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0
+      with:
+        python-version: '3.11'
+    - name: Fetch TYPESAFE_API_KEY from Infisical (OIDC)
+      id: infisical
+      uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+      with:
+        method: oidc
+        identity-id: ${{ vars.INFISICAL_IDENTITY_ID || 'baa161ba-3b63-45e0-ab68-a658b83a88fb' }}
+        project-slug: ${{ vars.INFISICAL_PROJECT_SLUG || 'cmig-shared-g-fc-f' }}
+        env-slug: prod
+        secret-path: /CI
+        secret-name: TYPESAFE_API_KEY
+        domain: ${{ vars.INFISICAL_DOMAIN || 'https://app.infisical.com' }}
+    - name: Report Infisical failure
+      if: failure() && steps.infisical.outcome == 'failure'
+      run: 'echo "::error title=Setup error::Infisical OIDC login or fetch failed for TYPESAFE_API_KEY (prod /CI). No fallback is used. See cmig-engineering docs/infisical-oidc.md."
+
+        exit 1
+
+        '
+    - name: Trim, mask and verify TYPESAFE_API_KEY
+      run: "val=\"$(printf '%s' \"${TYPESAFE_API_KEY-}\" | tr -d '[:space:]')\"\nif [ -z \"$val\" ]; then\n  echo \"::error title=Setup error::TYPESAFE_API_KEY is missing or blank in\
+        \ Infisical prod /CI.\"\n  exit 1\nfi\necho \"::add-mask::$val\"\necho \"TYPESAFE_API_KEY=$val\" >> \"$GITHUB_ENV\"\necho \"source=infisical\"\n"
+    - name: Run Jev PR risk classifier
+      env:
+        GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        JEV_PR_ROOT: ${{ github.workspace }}
+        JEV_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci,readiness-check' }}
+      run: python .ci-base/scripts/jev_pr_risk.py
+  gate-codex:
+    name: ${{ (((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited' &&
+      github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam","needs-decision","grok:passed"]'),
+      github.event.label.name)) || (github.event_name == 'pull_request_review'))) && !github.event.pull_request.draft && 'gate-codex' || 'gate-codex (not needed)' }}
+    needs:
+    - readiness-check
+    - ci
+    - codex-sandbox
+    - review
+    - claude-labels
+    - jev-pr-risk
+    if: (!cancelled() && ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited'
+      && github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam","needs-decision","grok:passed"]'),
+      github.event.label.name)) || (github.event_name == 'pull_request_review'))) && !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      pull-requests: read
+      checks: read
+      statuses: read
+      actions: read
+    steps:
+    - name: Fail fast when an upstream gate job failed
+      if: needs.ci.result == 'failure' || needs.readiness-check.result == 'failure' || needs.codex-sandbox.result == 'failure' || needs.review.result == 'failure' || needs.claude-labels.result
+        == 'failure'
+      env:
+        RESULTS: ${{ toJSON(needs) }}
+      run: 'echo "::error::An upstream job in this run failed; the gate cannot pass for this head."
+
+        echo "$RESULTS"
+
+        exit 1
+
+        '
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        persist-credentials: false
+    - name: Require current review and test evidence
+      env:
+        GH_TOKEN: ${{ github.token }}
+        PR_NUMBER: ${{ github.event.pull_request.number }}
+        REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci,readiness-check' }}
+        GROK_WORKFLOW: ${{ vars.GROK_WORKFLOW }}
+        GATE_WAIT_SECONDS: ${{ vars.PR_GATES_WAIT_SECONDS || '120' }}
+        GATE_LABELS_FIRST: '1'
+        GATE_WORKFLOW: pr-gates.yml
+        GATE_IGNORE_CHECKS: auto-merge / auto-merge,gate-fix-route
+      run: python3 scripts/codex_gate.py
+  gate-fix-route:
+    needs: gate-codex
+    if: always() && !cancelled() && needs.gate-codex.result == 'failure' && github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)
+      && !github.event.pull_request.draft && startsWith(github.event.pull_request.head.ref, 'codex/issue-') && github.event.pull_request.head.repo.full_name == github.repository && vars.GATE_FIX_ROUTE_DISABLED
+      != '1'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      pull-requests: read
+      issues: read
+      checks: read
+      actions: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        ref: ${{ github.event.repository.default_branch }}
+        persist-credentials: false
+    - name: Would a fix round run? (trusted planner, no Codex, no secrets)
+      id: plan
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        GITHUB_REPOSITORY: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+      run: python3 scripts/codex_build.py plan-fix --pr "$PR"
+    - name: Dispatch codex-build fix mode on the default branch
+      if: steps.plan.outputs.run == 'true'
+      continue-on-error: true
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        REF: ${{ github.event.repository.default_branch }}
+        PR: ${{ github.event.pull_request.number }}
+      run: gh workflow run codex-build.yml --repo "$REPO" --ref "$REF" -f fix_pr="$PR" -f batch=false
+  auto-merge:
+    needs:
+    - gate-codex
+    - ci
+    if: ${{ (!cancelled() && needs.gate-codex.result == 'success' && needs.ci.result == 'success') && !github.event.pull_request.draft }}
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      checks: read
+      statuses: read
+    uses: ./.github/workflows/auto-merge.yml
+'on':
+  workflow_call:
+    inputs:
+      pr_number:
+        description: Pull request number to review (claude-stall fallback)
+        type: number
+        required: false
+      head_sha:
+        description: Expected PR head SHA; the run skips if the head moved (optional)
+        type: string
+        required: false
+    secrets:
+      OPENAI_API_KEY:
+        required: false
+      CODEX_PR_TOKEN:
+        required: false
+      ANTHROPIC_API_KEY:
+        required: false
+      CLAUDE_CODE_OAUTH_TOKEN:
+        required: false
+      TYPESAFE_API_KEY:
+        required: false

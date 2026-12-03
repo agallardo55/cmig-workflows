@@ -1,0 +1,20 @@
+{
+  "pr-gates": {
+    "repository": "agallardo55/cmig-os",
+    "commit": "5595119e421c69e2cc363045e33640b179f2a70f",
+    "path": ".github/workflows/pr-gates.yml",
+    "source_sha256": "3864e4aef9887ba7d352a54e0e372c99c181a95c5613b77f583802d2ddd26348"
+  },
+  "codex-build": {
+    "repository": "agallardo55/cmig-engineering",
+    "commit": "c336d0cc199ee40fadf189d0383e2b4eefb318d6",
+    "path": "workflows/codex-build.yml",
+    "source_sha256": "825692b9f40a260bbe7254abe02ea201731ba634bc59a4c40bf0721524f4ab45"
+  },
+  "auto-merge": {
+    "repository": "agallardo55/cmig-engineering",
+    "commit": "c336d0cc199ee40fadf189d0383e2b4eefb318d6",
+    "path": ".github/workflows/full-speed-automerge.yml",
+    "source_sha256": "03f34ab079a8fdbe95792da8b0e05e45332651ba2ee3a8a24e228b0be4f9f30d"
+  }
+}
