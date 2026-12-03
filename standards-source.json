@@ -1,8 +1,8 @@
 {
   "canonical_repository": "agallardo55/cmig-engineering",
   "canonical_tag": "invariants-v1",
-  "canonical_commit": null,
+  "canonical_commit": "a1e4a781e24b13aa56ea8e20b73e3ddd984a5d20",
   "distribution_tag": "standards-v1",
   "sha256": "487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d",
-  "status": "awaiting canonical review and release; do not publish standards-v1 yet"
+  "status": "canonical PR 179 and distribution PR 3 merged by Adam; tagged-source byte identity verified"
 }
