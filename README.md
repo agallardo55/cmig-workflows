@@ -7,6 +7,28 @@ Source plan: https://github.com/agallardo55/cmig-engineering/issues/174
 
 ## Entry points
 
+## Plan 2 candidate (not released)
+
+The proposed builder update reads `INVARIANTS.md` from immutable public
+`standards-v1`, verifies its fixed SHA-256 before loading any model/publishing
+credential, and passes only the verified file and digest into the sandbox.
+Older caller builders without `invariants_prompt()` fail preflight rather than
+silently omit the rules. No private-repo read token is introduced.
+
+Release is blocked until the canonical engineering PR is reviewed/merged and
+tagged `invariants-v1`; fill `standards-source.json` with its actual commit, compare
+the canonical tagged file byte-for-byte with this distributable artifact, then
+publish `standards-v1` and a new workflow version (for example `v1.1.0`). Never
+move the existing `v1`. The candidate's public artifact is not another editable
+rule authority. It contains no credentials or app configuration.
+
+Roll apps only after their builder helper supports this contract. Shared workflow
+CI here tests the candidate shape offline; it does not claim either future tag
+exists or that an app has adopted it. Source plan:
+https://github.com/agallardo55/cmig-engineering/issues/175 .
+
+## Existing entry points
+
 | Workflow | Source | Caller contract |
 |---|---|---|
 | `pr-gates.yml` | Working cmig-os consolidation of the engineering template | Keeps cmig-os `ci`, `codex-sandbox`, review, advisory checks and gate jobs |

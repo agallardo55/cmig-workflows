@@ -1,0 +1,8 @@
+{
+  "canonical_repository": "agallardo55/cmig-engineering",
+  "canonical_tag": "invariants-v1",
+  "canonical_commit": null,
+  "distribution_tag": "standards-v1",
+  "sha256": "487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d",
+  "status": "awaiting canonical review and release; do not publish standards-v1 yet"
+}
