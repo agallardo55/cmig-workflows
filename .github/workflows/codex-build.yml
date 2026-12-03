@@ -1,4 +1,4 @@
-# Extracted from agallardo55/cmig-engineering@c336d0c:workflows/codex-build.yml
+# Plan 2 candidate. Publish only after canonical invariants-v1 and standards-v1 are verified.
 name: codex-build
 permissions:
   contents: read
@@ -54,6 +54,42 @@ jobs:
         cp scripts/codex_tooling_cap.py "$RUNNER_TEMP/trusted/"
 
         '
+    - name: Read the immutable public standards release
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: standards-v1
+        path: .cmig-standards
+        persist-credentials: false
+        sparse-checkout: INVARIANTS.md
+    - name: Verify and stage pinned invariants before any model or publishing token
+      run: 'set -euo pipefail
+
+        test -f .cmig-standards/INVARIANTS.md
+
+        test ! -L .cmig-standards/INVARIANTS.md
+
+        printf ''%s  %s
+
+        '' "$CMIG_INVARIANTS_SHA256" .cmig-standards/INVARIANTS.md | sha256sum -c -
+
+        cp .cmig-standards/INVARIANTS.md "$RUNNER_TEMP/trusted/INVARIANTS.md"
+
+        CMIG_INVARIANTS_FILE="$RUNNER_TEMP/trusted/INVARIANTS.md" python3 -I - <<''PY''
+
+        import importlib.util, os
+
+        spec = importlib.util.spec_from_file_location(''trusted_builder'', os.environ[''RUNNER_TEMP''] + ''/trusted/codex_build.py'')
+
+        builder = importlib.util.module_from_spec(spec)
+
+        spec.loader.exec_module(builder)
+
+        assert builder.invariants_prompt().startswith(''<CMIG_PINNED_INVARIANTS>''), ''Caller builder lacks pinned injection support''
+
+        PY
+
+        '
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
       with:
         node-version: '22'
@@ -90,9 +126,10 @@ jobs:
       run: "set -euo pipefail\noutcome=\"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER/outcome.json\"\nif ! python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(\"status\"\
         ) != \"ready\")' \"$outcome\"; then\n  echo \"Nothing for Codex to do (see the prepare step).\"; echo 0 > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"; exit 0\nfi\nagent_home=/home/codex-agent\n\
         bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" setup\nsudo cp -a \"$GITHUB_WORKSPACE\" \"$agent_home/work\"\nsudo mkdir -p \"$agent_home/tmp\" \"$agent_home/builder\"\n\
-        sudo cp -a \"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo chown -R\
-        \ codex-agent: \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" python3\
-        \ \"$agent_home/builder/codex_build.py\" agent --issue \"$ISSUE_NUMBER\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"\nexit \"$rc\"\n"
+        sudo cp -a \"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo cp \"$RUNNER_TEMP/trusted/INVARIANTS.md\"\
+        \ \"$agent_home/builder/INVARIANTS.md\"\nsudo chown -R codex-agent: \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\"\
+        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" python3 \"$agent_home/builder/codex_build.py\"\
+        \ agent --issue \"$ISSUE_NUMBER\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"\nexit \"$rc\"\n"
     - name: Collect the agent hand-off (regular files only)
       if: always()
       env:
@@ -145,6 +182,8 @@ jobs:
         name: codex-evidence-${{ needs.select.outputs.issue }}
         path: ${{ runner.temp }}/codex-evidence-${{ needs.select.outputs.issue }}.json
         if-no-files-found: error
+    env:
+      CMIG_INVARIANTS_SHA256: 487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d
   fix:
     if: github.event_name == 'workflow_dispatch' && inputs.fix_pr != ''
     runs-on: ubuntu-latest
@@ -166,6 +205,42 @@ jobs:
       run: 'mkdir -p "$RUNNER_TEMP/trusted"
 
         cp scripts/codex_build.py scripts/codex_agent_sandbox.sh scripts/lane_check.py "$RUNNER_TEMP/trusted/"
+
+        '
+    - name: Read the immutable public standards release
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: standards-v1
+        path: .cmig-standards
+        persist-credentials: false
+        sparse-checkout: INVARIANTS.md
+    - name: Verify and stage pinned invariants before any model or publishing token
+      run: 'set -euo pipefail
+
+        test -f .cmig-standards/INVARIANTS.md
+
+        test ! -L .cmig-standards/INVARIANTS.md
+
+        printf ''%s  %s
+
+        '' "$CMIG_INVARIANTS_SHA256" .cmig-standards/INVARIANTS.md | sha256sum -c -
+
+        cp .cmig-standards/INVARIANTS.md "$RUNNER_TEMP/trusted/INVARIANTS.md"
+
+        CMIG_INVARIANTS_FILE="$RUNNER_TEMP/trusted/INVARIANTS.md" python3 -I - <<''PY''
+
+        import importlib.util, os
+
+        spec = importlib.util.spec_from_file_location(''trusted_builder'', os.environ[''RUNNER_TEMP''] + ''/trusted/codex_build.py'')
+
+        builder = importlib.util.module_from_spec(spec)
+
+        spec.loader.exec_module(builder)
+
+        assert builder.invariants_prompt().startswith(''<CMIG_PINNED_INVARIANTS>''), ''Caller builder lacks pinned injection support''
+
+        PY
 
         '
     - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
@@ -205,8 +280,9 @@ jobs:
       run: "set -euo pipefail\noutcome=\"$RUNNER_TEMP/codex-out-$FIX_PR/outcome.json\"\nif ! python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(\"status\") !=\
         \ \"ready\")' \"$outcome\"; then\n  echo \"Nothing for Codex to do (see the prepare step).\"; echo 0 > \"$RUNNER_TEMP/agent-exit-$FIX_PR\"; exit 0\nfi\nagent_home=/home/codex-agent\n\
         bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" setup\nsudo cp -a \"$GITHUB_WORKSPACE\" \"$agent_home/work\"\nsudo mkdir -p \"$agent_home/tmp\" \"$agent_home/builder\"\n\
-        sudo cp -a \"$RUNNER_TEMP/codex-out-$FIX_PR\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo chown -R codex-agent:\
-        \ \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" python3 \"$agent_home/builder/codex_build.py\"\
+        sudo cp -a \"$RUNNER_TEMP/codex-out-$FIX_PR\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo cp \"$RUNNER_TEMP/trusted/INVARIANTS.md\"\
+        \ \"$agent_home/builder/INVARIANTS.md\"\nsudo chown -R codex-agent: \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\"\
+        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" python3 \"$agent_home/builder/codex_build.py\"\
         \ agent --pr \"$FIX_PR\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$FIX_PR\"\nexit \"$rc\"\n"
     - name: Collect the agent hand-off (regular files only)
       if: always()
@@ -252,6 +328,8 @@ jobs:
         name: codex-fix-evidence-${{ inputs.fix_pr }}
         path: ${{ runner.temp }}/codex-fix-evidence-${{ inputs.fix_pr }}.json
         if-no-files-found: error
+    env:
+      CMIG_INVARIANTS_SHA256: 487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d
 'on':
   workflow_call:
     inputs:
