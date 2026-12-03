@@ -7,6 +7,65 @@ Source plan: https://github.com/agallardo55/cmig-engineering/issues/174
 
 ## Entry points
 
+## Actions efficiency candidate — release as v1.1 after owner merge
+
+This change reduces repeated AI work and makes the latest Claude verdict count.
+It is not live in apps until a reviewed caller bump. Existing `v1` stays at
+`2500d3239abb9a43344635b8eaccea2e537b7c39`; never move it. After Adam merges this
+PR and checks pass, tag that exact merged commit `v1.1`, publish its release, then
+review app caller bumps separately. The new policy checkouts deliberately use
+`v1.1` and will fail closed until that release exists. Do not invoke these candidate
+workflows before releasing them. The existing caller examples stay on `v1`.
+
+- A read-only guard runs before any Claude credential load/model step, and skips
+  another round when the trusted Claude app already reviewed the exact head.
+  Unknown/blocking reviews still count as a completed round, not as clearance.
+  Manual re-review can rerun the existing review job outside that guard; do not
+  push empty commits or buy rounds just to obtain a different answer.
+- Only the final trusted, head-bound verdict counts. A clean COMMENTED review
+  must contain the standalone `No changes are requested.` line; a fallback PR
+  comment also needs exactly one `Reviewed commit: <40-character head SHA>` line.
+  Formal change requests, later ambiguity, dismissals and contradictory markers
+  fail closed. Human posts or a plain `claude` username do not impersonate the app.
+- Fix preparation and publication both set `CODEX_MAX_FIX_ROUNDS=1`. The existing
+  trusted tooling-cap helper retains its two-failure threshold and issue transition
+  to `codex:failed`; callers must retain that reviewed helper. No build/approval
+  labels are hand-added by this rollout.
+- Caller templates already omit `check_suite`. Keep one auto-merge controller:
+  pr-gates calls it internally; do not also install the standalone caller for
+  the same events. Controller runs reconcile/disarm on changes, not only once
+  forever per SHA: later labels, CI failures and reviews must still revoke eligibility.
+- Verified Dependabot npm/pip patch/minor changes may avoid the model round only
+  after exact-head GitHub Actions `ci` success, complete verified bot-only commits,
+  manifest/lockfile-only diffs and a lockfile. Major/unknown/ecosystem-workflow,
+  renamed/source files, incomplete evidence, pending CI and negative/ambiguous
+  Claude verdicts do not qualify. Existing lane classification, stop labels,
+  owner-only scope, required checks, repository limits and native protection still
+  apply. The shared helper grants no approval or merge authority.
+
+`scripts/run_policy.py` adapts only the caller default branch's reviewed gate,
+label reconciler and merge controller. It replaces their Claude-evidence predicate,
+not the controller or its other gates. Unsupported helper interfaces fail closed.
+The existing controller may be stricter (for example repository-specific); this
+does not silently enable merges in a new app. A sweep without a PR number retains
+normal Claude requirements for Dependabot. No secrets are stored here.
+
+### High-tier instruction-only approvals without extra model rounds
+
+1. Before implementation, link the scoped local issue and Adam's exact
+   `APPROVED — PROCEED` comment in the PR body; record High risk independently
+   from the runtime money/auth/data declaration. A bot cannot author that approval.
+2. Claude reviews the exact head and posts its explicit final COMMENTED verdict.
+   Adam's owner comment supplies owner authorization; the bot supplies code review.
+   Adding the owner's evidence alone does not require another model round or push.
+3. Adam merges only after normal CI/lane/owner gates pass. If a human-only approval
+   label is required by the existing rules, Adam adds it; the helper does not.
+   GitHub may keep aggregate `reviewDecision=CHANGES_REQUESTED` after a later clean
+   COMMENTED verdict. We do not use that aggregate as the content verdict or dismiss
+   reviews automatically. If native protection still blocks, an authorized owner
+   must dismiss the superseded request with the final-review link, or follow the
+   repository's normal approval process. Never use an admin merge to bypass it.
+
 ## Plan 2 candidate (not released)
 
 The proposed builder update reads `INVARIANTS.md` from immutable public

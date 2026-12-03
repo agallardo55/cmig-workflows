@@ -49,7 +49,7 @@ class Contracts(unittest.TestCase):
         steps = auto['jobs']['reconcile']['steps']
         self.assertEqual(steps[0]['with']['ref'], '${{ github.event.repository.default_branch }}')
         self.assertFalse(steps[0]['with']['persist-credentials'])
-        self.assertEqual(steps[-1]['run'], 'python3 scripts/full_speed_merge.py')
+        self.assertEqual(steps[-1]['run'], 'python3 .cmig-policy/scripts/run_policy.py merge scripts/full_speed_merge.py')
 
     def test_provenance_and_no_credentials_or_environment_files(self):
         records = json.loads((ROOT / 'provenance.json').read_text())
