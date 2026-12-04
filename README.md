@@ -182,6 +182,13 @@ still reconcile/disarm existing eligibility.
 
 ### This repository own review path
 
+Set repository Actions variables `INFISICAL_IDENTITY_ID` and
+`INFISICAL_PROJECT_SLUG` to the existing approved Infisical identity and project.
+There are no defaults for either value in `self-review.yml`; a missing variable
+fails before OIDC login or any model call. These are configuration identifiers,
+not credential values. No repository secret is created by this change.
+Owner configuration: https://github.com/agallardo55/cmig-workflows/settings/variables/actions .
+
 self-review.yml listens to opened/synchronize/reopened/ready_for_review on
 pull_request_target and supports explicit dispatch with PR number and expected head.
 It executes only default-branch files and the SHA-pinned policy, never PR code.
