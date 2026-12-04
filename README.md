@@ -7,83 +7,6 @@ Source plan: https://github.com/agallardo55/cmig-engineering/issues/174
 
 ## Entry points
 
-## Actions efficiency candidate — release as v1.1 after owner merge
-
-This change reduces repeated AI work and makes the latest Claude verdict count.
-It is not live in apps until a reviewed caller bump. Existing `v1` stays at
-`2500d3239abb9a43344635b8eaccea2e537b7c39`; never move it. After Adam merges this
-PR and checks pass, tag that exact merged commit `v1.1`, publish its release, then
-review app caller bumps separately. The new policy checkouts deliberately use
-`v1.1` and will fail closed until that release exists. Do not invoke these candidate
-workflows before releasing them. The existing caller examples stay on `v1`.
-
-- A read-only guard runs before any Claude credential load/model step, and skips
-  another round when the trusted Claude app already reviewed the exact head.
-  Unknown/blocking reviews still count as a completed round, not as clearance.
-  Manual re-review can rerun the existing review job outside that guard; do not
-  push empty commits or buy rounds just to obtain a different answer.
-- Only the final trusted, head-bound verdict counts. A clean COMMENTED review
-  must contain the standalone `No changes are requested.` line; a fallback PR
-  comment also needs exactly one `Reviewed commit: <40-character head SHA>` line.
-  Formal change requests, later ambiguity, dismissals and contradictory markers
-  fail closed. Human posts or a plain `claude` username do not impersonate the app.
-- Fix preparation and publication both set `CODEX_MAX_FIX_ROUNDS=1`. The existing
-  trusted tooling-cap helper retains its two-failure threshold and issue transition
-  to `codex:failed`; callers must retain that reviewed helper. No build/approval
-  labels are hand-added by this rollout.
-- Caller templates already omit `check_suite`. Keep one auto-merge controller:
-  pr-gates calls it internally; do not also install the standalone caller for
-  the same events. Controller runs reconcile/disarm on changes, not only once
-  forever per SHA: later labels, CI failures and reviews must still revoke eligibility.
-- Verified Dependabot npm/pip patch/minor changes may avoid the model round only
-  after exact-head GitHub Actions `ci` success, complete verified bot-only commits,
-  manifest/lockfile-only diffs and a lockfile. Major/unknown/ecosystem-workflow,
-  renamed/source files, incomplete evidence, pending CI and negative/ambiguous
-  Claude verdicts do not qualify. Existing lane classification, stop labels,
-  owner-only scope, required checks, repository limits and native protection still
-  apply. The shared helper grants no approval or merge authority.
-
-`scripts/run_policy.py` adapts only the caller default branch's reviewed gate,
-label reconciler and merge controller. It replaces their Claude-evidence predicate,
-not the controller or its other gates. Unsupported helper interfaces fail closed.
-The existing controller may be stricter (for example repository-specific); this
-does not silently enable merges in a new app. A sweep without a PR number retains
-normal Claude requirements for Dependabot. No secrets are stored here.
-
-### High-tier instruction-only approvals without extra model rounds
-
-For the strictly allowlisted instruction-sync diff, the gate can recognize Adam's
-`approved-sensitive` label event without removing `needs:adam` / `adam:needed`.
-It requires the current label, its latest event to be `labeled` by exactly
-`agallardo55` with type `User`, and that event at or after both head author and
-committer timestamps. It fetches the complete files/events and rechecks the head
-and labels. Only the exact paths in `INSTRUCTION_PATHS` and Markdown beneath
-`_archive/agent-instructions/` qualify, including rename sources. Any mixed file
-keeps the owner stop. `claude:changes`, `blocked`, and `needs-decision` always block.
-CI and clean current-head Claude evidence still run; the controller still refuses
-instruction files and `lane:adam-approves`. This is gate clearance, never auto-merge.
-
-Only Adam applies that label; this code never writes it. GitHub records an
-owner-owned PAT as the same User actor, so event provenance cannot distinguish a
-human click from that PAT. Existing bot prohibitions on applying approval labels
-remain mandatory; this PR neither reads credentials nor changes token setup.
-Likewise, author/committer timestamps are commit metadata, not cryptographic push
-time: re-apply approval after a changed head; do not backdate commits to reuse it.
-
-1. Before implementation, link the scoped local issue and Adam's exact
-   `APPROVED — PROCEED` comment in the PR body; record High risk independently
-   from the runtime money/auth/data declaration. A bot cannot author that approval.
-2. Claude reviews the exact head and posts its explicit final COMMENTED verdict.
-   Adam's owner comment supplies owner authorization; the bot supplies code review.
-   Adding the owner's evidence alone does not require another model round or push.
-3. Adam merges only after normal CI/lane/owner gates pass. If a human-only approval
-   label is required by the existing rules, Adam adds it; the helper does not.
-   GitHub may keep aggregate `reviewDecision=CHANGES_REQUESTED` after a later clean
-   COMMENTED verdict. We do not use that aggregate as the content verdict or dismiss
-   reviews automatically. If native protection still blocks, an authorized owner
-   must dismiss the superseded request with the final-review link, or follow the
-   repository's normal approval process. Never use an admin merge to bypass it.
-
 ## Plan 2 candidate (not released)
 
 The proposed builder update reads `INVARIANTS.md` from immutable public
@@ -220,3 +143,65 @@ the caller until v1 and its dependency/check-name preflight are verified.
 Rollback: restore the original app workflow files and their original check
 contexts from the pre-pilot commit; revert the caller PR. No secret rotation,
 production data migration, live activation or deployment is part of this change.
+
+## Actions efficiency candidate
+
+This PR changes no owner-approval clearance. Every owner stop remains blocking.
+Policy source is pinned to full commit `e98096aba3ab8e58aead6dc7e4638e5983471629`,
+whose scripts are included in this PR for independent review; do not call that
+source approved or activate it until this PR clears review. All privileged shared
+policy checkouts use that exact SHA, never a tag. `v1` is unchanged. After Adam
+merges, cut a fresh `v1.1` and review app caller bumps; never move `v1`.
+
+Only a final clean exact-head Claude verdict skips another model round. Blocked,
+dismissed or ambiguous verdicts allow a same-head retry through workflow_dispatch
+or a workflow rerun; no empty push is needed. A normal ready_for_review event can
+start a review if there is no final clean verdict on that head. Nothing automatically
+loops on review-submitted events. Formal APPROVED reviews count as clean; COMMENTED
+reviews need the exact clean line, optionally with the legacy suffix This is fine
+to merge. Head-bound fallback comments require the unique Reviewed commit line.
+At equal timestamps, blocked beats unknown and unknown beats clean; review/comment
+IDs are not compared across API streams. Later ambiguous or dismissed evidence
+never establishes clearance. Spoofed bot identities and stale heads never count.
+
+Both prepare and publish fix steps set CODEX_MAX_FIX_ROUNDS=1; the existing two-
+tooling-failure issue cap stays intact. Blocked labels mode now explicitly calls
+run_policy.dispatch_fix: it loads the caller default branch codex_build.py, calls
+gather and fix_plan with cap=1, rechecks the head and blocked verdict, then dispatches
+the default-branch codex-build fix mode only if the trusted planner permits it.
+Owner scope and prior-round evidence still block. The builder rechecks under its
+existing concurrency lock, so duplicate decision events cannot buy an extra fix.
+Unsupported interfaces fail closed. No approval/build labels are supplied here.
+
+The Dependabot patch/minor fast path still requires complete verified bot commits,
+manifests plus a lockfile, exact-head green GitHub Actions CI, no source/renames/
+workflow changes and no negative or ambiguous Claude verdict. Caller lane, owner,
+stop, CI and native protection checks remain authoritative. Keep one live controller;
+caller templates omit duplicate check_suite triggers. Later evidence changes must
+still reconcile/disarm existing eligibility.
+
+### This repository own review path
+
+self-review.yml listens to opened/synchronize/reopened/ready_for_review on
+pull_request_target and supports explicit dispatch with PR number and expected head.
+It executes only default-branch files and the SHA-pinned policy, never PR code.
+It reads the PR through GitHub, posts a COMMENTED verdict and verifies the exact
+head; a missing/blocked verdict fails loudly. The sandbox stays enabled and all
+external actions are SHA-pinned. The existing Infisical OIDC credential is loaded
+only after the guard requests a round. No Actions secret or identity is created.
+If the existing OIDC trust excludes this repository, that runtime check fails closed
+and needs owner configuration; this PR does not alter trust or secrets.
+
+The workflow must land on the default branch before it can review subsequent PRs.
+This bootstrap PR still needs the requested t2g review; adding it does not claim
+that the current head already has automated Claude clearance.
+
+### High-tier instruction-only work
+
+Adam owner approval remains separate from Claude content review. Owner-owned PATs
+are indistinguishable from Adam in GitHub User events, so this PR never clears
+needs:adam/adam:needed from an approved-sensitive label event. The proposed clearance
+is isolated in a separate disabled draft pending a separate GitHub App or machine
+identity and stronger head/push binding. Do not activate it from this release.
+A native stale CHANGES_REQUESTED may still need authorized human dismissal under
+normal branch protection; this PR never dismisses reviews or bypasses protection.

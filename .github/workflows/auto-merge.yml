@@ -1,3 +1,4 @@
+# Extracted from agallardo55/cmig-engineering@c336d0c:.github/workflows/full-speed-automerge.yml
 name: full-speed-automerge
 permissions: {}
 concurrency:
@@ -18,11 +19,11 @@ jobs:
         ref: ${{ github.event.repository.default_branch }}
         persist-credentials: false
         sparse-checkout: scripts
-    - name: Load the immutable shared efficiency policy
+    - name: Load SHA-pinned shared policy
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: v1.1
+        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts

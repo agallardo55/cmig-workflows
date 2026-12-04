@@ -1,0 +1,8 @@
+{
+  "commit": "e98096aba3ab8e58aead6dc7e4638e5983471629",
+  "sha256": {
+    "review_policy.py": "6584795412123de33fff65b73b3dc41ca1185853cc048b2fd053c8a42cc35b0d",
+    "run_policy.py": "15f7779088570ffd4e6751df07bd034ba588d4343e7ad5114c02b7d4621d84f4",
+    "dependabot_eligibility.py": "5a309c8bc44b5634bd118dd224fef37660eebd817626ece0731e749b1e7fff9f"
+  }
+}

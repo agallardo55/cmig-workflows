@@ -12,6 +12,8 @@ from run_policy import dependency_fast_path, dependency_clearance
 import run_policy
 import review_policy
 import tempfile
+import json
+import hashlib
 from test_contracts import load, ROOT
 
 HEAD = 'a' * 40
@@ -162,15 +164,30 @@ class WiringTests(unittest.TestCase):
             self.assertNotIn('check_suite', load(file)['on'])
 
     def test_shared_policy_is_release_pinned(self):
-        for name in ('pr-gates', 'auto-merge'):
+        manifest = json.loads((ROOT / 'policy-source.json').read_text())
+        for name, digest in manifest['sha256'].items():
+            self.assertEqual(hashlib.sha256((ROOT / 'scripts' / name).read_bytes()).hexdigest(), digest)
+        for name in ('pr-gates', 'auto-merge', 'self-review'):
             data = load(ROOT / f'.github/workflows/{name}.yml')
             policies = [s for j in data['jobs'].values() for s in j.get('steps', [])
                         if s.get('with', {}).get('repository') == 'agallardo55/cmig-workflows']
             self.assertTrue(policies)
             for step in policies:
                 self.assertRegex(step['with']['ref'], r'^[a-f0-9]{40}$')
+                self.assertEqual(step['with']['ref'], manifest['commit'])
                 self.assertFalse(step['with']['persist-credentials'])
             self.assertEqual(len({s['with']['ref'] for s in policies}), 1)
+
+    def test_own_pr_review_uses_only_base_and_pinned_policy(self):
+        workflow = load(ROOT / '.github/workflows/self-review.yml')
+        self.assertIn('ready_for_review', workflow['on']['pull_request_target']['types'])
+        self.assertIn('workflow_dispatch', workflow['on'])
+        job = workflow['jobs']['claude-review']
+        self.assertNotIn('write', (job['permissions'].get('contents'), job['permissions'].get('issues')))
+        for step in job['steps']:
+            if step.get('uses', '').startswith('actions/checkout@'):
+                self.assertNotIn('pull_request.head', step['with']['ref'])
+        self.assertIn('No final clean Claude verdict', str(job['steps'][-1]))
 
 
 class AdapterTests(unittest.TestCase):
