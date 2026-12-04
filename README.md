@@ -143,3 +143,65 @@ the caller until v1 and its dependency/check-name preflight are verified.
 Rollback: restore the original app workflow files and their original check
 contexts from the pre-pilot commit; revert the caller PR. No secret rotation,
 production data migration, live activation or deployment is part of this change.
+
+## Actions efficiency candidate
+
+This PR changes no owner-approval clearance. Every owner stop remains blocking.
+Policy source is pinned to full commit `e98096aba3ab8e58aead6dc7e4638e5983471629`,
+whose scripts are included in this PR for independent review; do not call that
+source approved or activate it until this PR clears review. All privileged shared
+policy checkouts use that exact SHA, never a tag. `v1` is unchanged. After Adam
+merges, cut a fresh `v1.1` and review app caller bumps; never move `v1`.
+
+Only a final clean exact-head Claude verdict skips another model round. Blocked,
+dismissed or ambiguous verdicts allow a same-head retry through workflow_dispatch
+or a workflow rerun; no empty push is needed. A normal ready_for_review event can
+start a review if there is no final clean verdict on that head. Nothing automatically
+loops on review-submitted events. Formal APPROVED reviews count as clean; COMMENTED
+reviews need the exact clean line, optionally with the legacy suffix This is fine
+to merge. Head-bound fallback comments require the unique Reviewed commit line.
+At equal timestamps, blocked beats unknown and unknown beats clean; review/comment
+IDs are not compared across API streams. Later ambiguous or dismissed evidence
+never establishes clearance. Spoofed bot identities and stale heads never count.
+
+Both prepare and publish fix steps set CODEX_MAX_FIX_ROUNDS=1; the existing two-
+tooling-failure issue cap stays intact. Blocked labels mode now explicitly calls
+run_policy.dispatch_fix: it loads the caller default branch codex_build.py, calls
+gather and fix_plan with cap=1, rechecks the head and blocked verdict, then dispatches
+the default-branch codex-build fix mode only if the trusted planner permits it.
+Owner scope and prior-round evidence still block. The builder rechecks under its
+existing concurrency lock, so duplicate decision events cannot buy an extra fix.
+Unsupported interfaces fail closed. No approval/build labels are supplied here.
+
+The Dependabot patch/minor fast path still requires complete verified bot commits,
+manifests plus a lockfile, exact-head green GitHub Actions CI, no source/renames/
+workflow changes and no negative or ambiguous Claude verdict. Caller lane, owner,
+stop, CI and native protection checks remain authoritative. Keep one live controller;
+caller templates omit duplicate check_suite triggers. Later evidence changes must
+still reconcile/disarm existing eligibility.
+
+### This repository own review path
+
+self-review.yml listens to opened/synchronize/reopened/ready_for_review on
+pull_request_target and supports explicit dispatch with PR number and expected head.
+It executes only default-branch files and the SHA-pinned policy, never PR code.
+It reads the PR through GitHub, posts a COMMENTED verdict and verifies the exact
+head; a missing/blocked verdict fails loudly. The sandbox stays enabled and all
+external actions are SHA-pinned. The existing Infisical OIDC credential is loaded
+only after the guard requests a round. No Actions secret or identity is created.
+If the existing OIDC trust excludes this repository, that runtime check fails closed
+and needs owner configuration; this PR does not alter trust or secrets.
+
+The workflow must land on the default branch before it can review subsequent PRs.
+This bootstrap PR still needs the requested t2g review; adding it does not claim
+that the current head already has automated Claude clearance.
+
+### High-tier instruction-only work
+
+Adam owner approval remains separate from Claude content review. Owner-owned PATs
+are indistinguishable from Adam in GitHub User events, so this PR never clears
+needs:adam/adam:needed from an approved-sensitive label event. The proposed clearance
+is isolated in a separate disabled draft pending a separate GitHub App or machine
+identity and stronger head/push binding. Do not activate it from this release.
+A native stale CHANGES_REQUESTED may still need authorized human dismissal under
+normal branch protection; this PR never dismisses reviews or bypasses protection.

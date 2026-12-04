@@ -143,11 +143,11 @@ jobs:
         ; expect_fail \"codex-agent owns $bin/codex\"; sudo chown root \"$bin/codex\"\nsudo ln -s /opt/hostedtoolcache \"$bin/planted\"; expect_fail \"symlink into the toolcache\"; sudo\
         \ rm \"$bin/planted\"\nchmod 0755 \"$HOME\"; expect_fail \"readable runner HOME\"; chmod 0700 \"$HOME\"\nbash scripts/codex_agent_sandbox.sh verify\n"
   review:
-    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize"]'), github.event.action))))
+    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action))))
       && !github.event.pull_request.draft && 'review' || 'review (not needed)' }}
     needs:
     - ci
-    if: (!cancelled() && !contains(needs.*.result, 'failure') && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize"]'),
+    if: (!cancelled() && !contains(needs.*.result, 'failure') && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
       github.event.action)))) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -155,12 +155,30 @@ jobs:
       contents: read
       pull-requests: write
       issues: read
+      checks: read
       id-token: write
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         fetch-depth: 0
+    - name: Load SHA-pinned shared policy
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        path: .cmig-policy
+        persist-credentials: false
+        sparse-checkout: scripts
+    - name: Skip only a clean exact-head review
+      id: review_policy
+      env:
+        GH_TOKEN: ${{ github.token }}
+        REPO: ${{ github.repository }}
+        PR: ${{ github.event.pull_request.number }}
+        WANT_SHA: ${{ github.event.pull_request.head.sha }}
+      run: python3 .cmig-policy/scripts/review_policy.py
     - name: Check out the loader from the default branch (not the PR)
+      if: steps.review_policy.outputs.run == 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.event.repository.default_branch }}
@@ -168,6 +186,7 @@ jobs:
         persist-credentials: false
         sparse-checkout: .github/actions
     - name: Load Claude OAuth token (Infisical /CI via OIDC, optional)
+      if: steps.review_policy.outputs.run == 'true'
       id: oauth
       continue-on-error: true
       uses: ./.ci-base/.github/actions/infisical-secrets
@@ -175,11 +194,12 @@ jobs:
         keys: CLAUDE_CODE_OAUTH_TOKEN
     - name: Load shared CI keys (Infisical /CI via OIDC, fail-closed)
       id: ci-keys
-      if: steps.oauth.outcome != 'success'
+      if: (steps.oauth.outcome != 'success') && steps.review_policy.outputs.run == 'true'
       uses: ./.ci-base/.github/actions/infisical-secrets
       with:
         keys: ANTHROPIC_API_KEY
     - name: Require a Claude credential
+      if: steps.review_policy.outputs.run == 'true'
       env:
         CLAUDE_CODE_OAUTH_TOKEN: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         ANTHROPIC_API_KEY: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
@@ -187,8 +207,10 @@ jobs:
         \ to Infisical CMIG Shared prod /CI.\"\n  exit 1\nfi\nif [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then\n  echo \"Using CLAUDE_CODE_OAUTH_TOKEN.\"\nelse\n  echo \"Using ANTHROPIC_API_KEY.\"\
         \nfi\n"
     - name: Install Claude sandbox dependencies
+      if: steps.review_policy.outputs.run == 'true'
       run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
     - name: Claude PR review
+      if: steps.review_policy.outputs.run == 'true'
       id: claude
       uses: anthropics/claude-code-action@4fa93a88de49bbef68b10eb15aabedf28ca0e1ed
       with:
@@ -216,7 +238,7 @@ jobs:
 
           '
     - name: Record Claude usage (CMIG OS)
-      if: always() && steps.claude.outputs.execution_file != '' && hashFiles('.ci-base/.github/actions/cmig-usage/action.yml') != ''
+      if: (always() && steps.claude.outputs.execution_file != '' && hashFiles('.ci-base/.github/actions/cmig-usage/action.yml') != '') && steps.review_policy.outputs.run == 'true'
       continue-on-error: true
       uses: ./.ci-base/.github/actions/cmig-usage
       with:
@@ -236,10 +258,19 @@ jobs:
       contents: read
       pull-requests: read
       issues: write
+      actions: write
     steps:
     - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         ref: ${{ github.event.repository.default_branch }}
+        persist-credentials: false
+        sparse-checkout: scripts
+    - name: Load SHA-pinned shared policy
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
     - name: Reconcile the current-head Claude stop label (trusted code only)
@@ -247,7 +278,7 @@ jobs:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number || inputs.pr_number }}
-      run: python3 scripts/claude_verdict.py
+      run: python3 .cmig-policy/scripts/run_policy.py labels scripts/claude_verdict.py
   claude-review-dispatch:
     name: claude-review-dispatch
     if: github.event_name == 'workflow_dispatch'
@@ -257,28 +288,30 @@ jobs:
       contents: read
       pull-requests: write
       issues: read
+      checks: read
       id-token: write
     outputs:
       reviewed: ${{ steps.done.outputs.reviewed }}
       number: ${{ steps.pr.outputs.number }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
     steps:
-    - name: Resolve the PR (open, non-draft, same repo, no claude[bot] review on head)
+    - name: Load SHA-pinned shared policy
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        path: .cmig-policy
+        persist-credentials: false
+        sparse-checkout: scripts
+    - name: Resolve and dedup the exact PR head
       id: pr
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
-        PR_NUMBER: ${{ inputs.pr_number }}
+        PR: ${{ inputs.pr_number }}
         WANT_SHA: ${{ inputs.head_sha }}
-        ALLOWED_BASES: '["main"]'
-      run: "set -euo pipefail\npr_json=\"$(gh api \"repos/$REPO/pulls/$PR_NUMBER\")\"\nfield() { printf '%s' \"$pr_json\" | jq -r \"$1\"; }\nsha=\"$(field .head.sha)\"\nreason=\"\"\n\
-        if [ \"$(field .state)\" != open ]; then reason=\"PR is not open\"\nelif [ \"$(field .draft)\" = true ]; then reason=\"PR is a draft\"\nelif [ \"$(field .head.repo.full_name)\"\
-        \ != \"$REPO\" ]; then reason=\"head is not in this repo\"\nelif ! printf '%s' \"$ALLOWED_BASES\" | jq -e --arg b \"$(field .base.ref)\" 'index($b) != null' >/dev/null; then\
-        \ reason=\"base $(field .base.ref) is not reviewed\"\nelif [ -n \"$WANT_SHA\" ] && [ \"$WANT_SHA\" != \"$sha\" ]; then reason=\"head moved to ${sha:0:12}\"\nelif [ -n \"$(gh\
-        \ api --paginate \"repos/$REPO/pulls/$PR_NUMBER/reviews?per_page=100\" --jq \".[] | select(.user.login == \\\"claude[bot]\\\" and .commit_id == \\\"$sha\\\") | .id\")\" ]; then\
-        \ reason=\"claude[bot] already reviewed ${sha:0:12}\"\nfi\necho \"number=$PR_NUMBER\" >> \"$GITHUB_OUTPUT\"\necho \"head_sha=$sha\" >> \"$GITHUB_OUTPUT\"\nif [ -n \"$reason\"\
-        \ ]; then\n  echo \"run=false\" >> \"$GITHUB_OUTPUT\"\n  echo \"::notice::claude-stall review skipped for PR #$PR_NUMBER: $reason\"\nelse\n  echo \"run=true\" >> \"$GITHUB_OUTPUT\"\
-        \n  echo \"claude-stall review for PR #$PR_NUMBER at ${sha:0:12}\"\nfi\n"
+        RESOLVE_PR: '1'
+      run: python3 .cmig-policy/scripts/review_policy.py
     - name: Check out the PR head (data only; nothing from it is executed)
       if: steps.pr.outputs.run == 'true'
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
@@ -489,8 +522,17 @@ jobs:
       with:
         ref: ${{ github.event.repository.default_branch }}
         persist-credentials: false
+    - name: Load SHA-pinned shared policy
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        path: .cmig-policy
+        persist-credentials: false
+        sparse-checkout: scripts
     - name: Require current review and test evidence
       env:
+        REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
         REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci,readiness-check' }}
@@ -499,7 +541,7 @@ jobs:
         GATE_LABELS_FIRST: '1'
         GATE_WORKFLOW: pr-gates.yml
         GATE_IGNORE_CHECKS: auto-merge / auto-merge,gate-fix-route
-      run: python3 scripts/codex_gate.py
+      run: python3 .cmig-policy/scripts/run_policy.py gate scripts/codex_gate.py
   gate-fix-route:
     needs: gate-codex
     if: always() && !cancelled() && needs.gate-codex.result == 'failure' && github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)
