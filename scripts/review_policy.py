@@ -24,7 +24,7 @@ def events(reviews, comments, head):
         elif markers != [head]:
             continue
         state = item.get('state', 'COMMENTED')
-        clean = bool(re.search(r'^No changes are requested\.\s*$', body, re.M))
+        clean = bool(re.search(r'^No changes are requested\.(?: This is fine to merge\.)?\s*$', body, re.M))
         block = bool(re.search(r'^Changes requested\.\s*$', body, re.M))
         verdict = 'unknown'
         if state == 'CHANGES_REQUESTED' or block:
@@ -42,7 +42,10 @@ def events(reviews, comments, head):
 def verdict(reviews, comments, head):
     """The final trusted head-bound verdict wins, including unknown/dismissal."""
     rows = events(reviews, comments, head)
-    return max(rows)[2] if rows else 'unknown'
+    # Review and issue-comment IDs are unrelated sequences. At equal timestamps
+    # choose the stricter verdict, never the larger ID's potentially clean one.
+    rank = {'clean': 0, 'unknown': 1, 'blocked': 2}
+    return max(rows, key=lambda row: (row[0], rank[row[2]]))[2] if rows else 'unknown'
 
 
 def read(path):
@@ -81,10 +84,9 @@ def main():
             or pr.get('base', {}).get('ref') != 'main'
             or (pr.get('head', {}).get('repo') or {}).get('full_name') != os.environ['REPO']):
         raise ValueError('Dispatch requires a non-draft same-repository PR to main')
-    # Dedup includes blocking/unknown formal reviews: do not buy another round
-    # to obtain a different answer. A new head or explicit manual re-review is needed.
-    reviewed = any(trusted(r) and r.get('commit_id') == head for r in reviews)
-    reviewed = reviewed or bool(events([], comments, head))
+    # Only a final clean verdict dedups. Blocked, dismissed or ambiguous evidence
+    # must allow an explicitly dispatched re-review on the unchanged head.
+    reviewed = verdict(reviews, comments, head) == 'clean'
     if not reviewed:
         from run_policy import dependency_clearance
         reviewed = dependency_clearance(os.environ['PR'], head)

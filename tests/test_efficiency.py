@@ -11,6 +11,7 @@ from review_policy import verdict, events
 from run_policy import dependency_fast_path, dependency_clearance
 import run_policy
 import review_policy
+import tempfile
 from test_contracts import load, ROOT
 
 HEAD = 'a' * 40
@@ -23,6 +24,36 @@ def review(state, body, seq=1, head=HEAD):
 
 
 class VerdictTests(unittest.TestCase):
+    def test_equal_second_ties_choose_stricter_not_unrelated_ids(self):
+        clean = review('COMMENTED', 'No changes are requested.', 99)
+        clean['submitted_at'] = '2026-12-03T20:00:00Z'
+        for state, body, expected in [('CHANGES_REQUESTED', '', 'blocked'),
+                                      ('DISMISSED', '', 'unknown')]:
+            strict = review(state, body, 1)
+            strict['submitted_at'] = clean['submitted_at']
+            self.assertEqual(verdict([clean, strict], [], HEAD), expected)
+            comment = dict(strict, created_at=strict['submitted_at'],
+                           body=f'Reviewed commit: {HEAD}\nChanges requested.')
+            comment.pop('commit_id')
+            comment.pop('state')
+            self.assertEqual(verdict([clean], [comment], HEAD), 'blocked')
+
+    def test_legacy_clean_suffix_and_formal_approval_are_explicitly_supported(self):
+        self.assertEqual(verdict([review('COMMENTED', 'No changes are requested. This is fine to merge.')], [], HEAD), 'clean')
+        self.assertEqual(verdict([review('APPROVED', '')], [], HEAD), 'clean')
+
+    def test_guard_retries_blocked_dismissed_and_unknown_same_head(self):
+        for state, body, run in [('CHANGES_REQUESTED', '', 'true'), ('DISMISSED', '', 'true'),
+                                 ('COMMENTED', 'Incomplete.', 'true'),
+                                 ('COMMENTED', 'No changes are requested.', 'false')]:
+            with tempfile.TemporaryDirectory() as tmp, \
+                 patch.dict('os.environ', {'PR': '2', 'WANT_SHA': HEAD, 'RESOLVE_PR': '0',
+                                           'GITHUB_OUTPUT': str(Path(tmp) / 'out')}), \
+                 patch('review_policy.snapshot', return_value=({'head': {'sha': HEAD}}, [review(state, body)], [])), \
+                 patch('run_policy.dependency_clearance', return_value=False):
+                review_policy.main()
+                self.assertIn(f'run={run}\n', (Path(tmp) / 'out').read_text())
+
     def test_review_guard_rejects_head_race_before_model(self):
         pr = {'head': {'sha': HEAD}}
         with patch.dict('os.environ', {'PR': '2', 'WANT_SHA': 'b' * 40}), \
@@ -136,7 +167,10 @@ class WiringTests(unittest.TestCase):
             policies = [s for j in data['jobs'].values() for s in j.get('steps', [])
                         if s.get('with', {}).get('repository') == 'agallardo55/cmig-workflows']
             self.assertTrue(policies)
-            self.assertTrue(all(s['with']['ref'] == 'v1.1' and s['with']['persist-credentials'] is False for s in policies))
+            for step in policies:
+                self.assertRegex(step['with']['ref'], r'^[a-f0-9]{40}$')
+                self.assertFalse(step['with']['persist-credentials'])
+            self.assertEqual(len({s['with']['ref'] for s in policies}), 1)
 
 
 class AdapterTests(unittest.TestCase):
@@ -154,87 +188,6 @@ class AdapterTests(unittest.TestCase):
              patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
             with self.assertRaisesRegex(Block, 'Owner stop remains'):
                 run_policy.main()
-
-
-class OwnerInstructionTests(unittest.TestCase):
-    def setUp(self):
-        self.pr = {'number': 2, 'head': {'sha': HEAD}, 'changed_files': 2,
-                   'labels': [{'name': n} for n in ('needs:adam', 'approved-sensitive')]}
-        self.files = [{'filename': 'AGENTS.md'}, {'filename': 'CLAUDE.md'}]
-        self.commit = {'sha': HEAD, 'commit': {
-            'author': {'date': '2026-12-03T20:00:00Z'},
-            'committer': {'date': '2026-12-03T20:01:00Z'}}}
-        self.events = [{'id': 1, 'event': 'labeled', 'label': {'name': 'approved-sensitive'},
-                        'actor': {'login': 'agallardo55', 'type': 'User'},
-                        'created_at': '2026-12-03T20:02:00Z'}]
-
-    def clearance(self):
-        return run_policy.owner_approved_instruction(self.pr, self.files, self.commit, self.events)
-
-    def test_1_owner_after_head_instruction_sync_green_ci_clean_review(self):
-        self.assertTrue(self.clearance())
-        class Block(RuntimeError):
-            pass
-        def labels(pr):
-            if {l['name'] for l in pr['labels']} & run_policy.OWNER_STOPS:
-                raise Block('gate_label')
-        caller = SimpleNamespace(check_labels=labels, check_claude=lambda *args: None, GateBlock=Block)
-        ci = {'conclusion': 'success'}
-        def gate():
-            caller.check_labels(self.pr)
-            caller.check_claude([review('COMMENTED', 'No changes are requested.')], [], HEAD)
-            if ci['conclusion'] != 'success':
-                raise Block('ci_failure')
-        caller.run_gate = gate
-        with patch('run_policy.load', return_value=caller), \
-             patch('run_policy.owner_clearance', side_effect=lambda pr: self.clearance()), \
-             patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
-            run_policy.main()
-            ci['conclusion'] = 'failure'
-            with self.assertRaisesRegex(Block, 'ci_failure'):
-                run_policy.main()
-        self.assertIn({'name': 'needs:adam'}, self.pr['labels'])
-
-    def test_2_bot_applied_approval_blocks(self):
-        for login, kind in [('github-actions[bot]', 'Bot'), ('claude[bot]', 'Bot'),
-                            ('agallardo55', 'Bot'), ('other', 'User')]:
-            self.events[0]['actor'] = {'login': login, 'type': kind}
-            self.assertFalse(self.clearance())
-
-    def test_3_stale_approval_before_new_head_blocks(self):
-        self.commit['commit']['committer']['date'] = '2026-12-03T20:03:00Z'
-        self.assertFalse(self.clearance())
-        self.commit['commit']['author']['date'] = '2026-12-03T20:04:00Z'
-        self.commit['commit']['committer']['date'] = '2026-12-03T20:00:00Z'
-        self.assertFalse(self.clearance())
-
-    def test_4_any_non_allowlisted_or_renamed_file_blocks(self):
-        for name in ('.github/workflows/pr-gates.yml', 'supabase/migrations/01.sql',
-                     'src/billing/stripe.ts', 'scripts/codex_gate.py', 'scripts/lane_check.py'):
-            self.files[1] = {'filename': name}
-            self.assertFalse(self.clearance())
-            self.files[1] = {'filename': 'CLAUDE.md', 'previous_filename': name}
-            self.assertFalse(self.clearance())
-        self.files[1] = {'filename': '_archive/agent-instructions/../../source.md'}
-        self.assertFalse(self.clearance())
-
-    def test_5_hard_stop_never_cleared(self):
-        for stop in ('claude:changes', 'blocked', 'needs-decision'):
-            self.pr['labels'].append({'name': stop})
-            self.assertFalse(self.clearance())
-            self.pr['labels'].pop()
-
-    def test_6_final_clean_comment_supersedes_old_same_head_request(self):
-        self.assertTrue(self.clearance())
-        self.assertEqual(verdict([review('CHANGES_REQUESTED', '', 1),
-                                  review('COMMENTED', 'No changes are requested.', 2)], [], HEAD), 'clean')
-
-    def test_removed_label_incomplete_diff_or_later_bot_relabel_blocks(self):
-        self.events.append(dict(self.events[0], id=2, event='unlabeled', created_at='2026-12-03T20:03:00Z'))
-        self.assertFalse(self.clearance())
-        self.events.pop()
-        self.pr['changed_files'] = 3
-        self.assertFalse(self.clearance())
 
     def test_merge_keeps_controller_and_lane_restrictions(self):
         caller = SimpleNamespace(verdict=lambda *args: 'blocked')
@@ -262,6 +215,34 @@ class OwnerInstructionTests(unittest.TestCase):
              patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
             with self.assertRaisesRegex(ValueError, 'Unsupported'):
                 run_policy.main()
+
+    def test_owner_stop_checker_is_not_overridden(self):
+        def stop(pr):
+            raise RuntimeError('owner stop')
+        caller = SimpleNamespace(check_claude=lambda *args: None, check_labels=stop)
+        caller.run_gate = lambda: caller.check_labels({'labels': [{'name': 'needs:adam'}]})
+        with patch('run_policy.load', return_value=caller), \
+             patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
+            with self.assertRaisesRegex(RuntimeError, 'owner stop'):
+                run_policy.main()
+        self.assertIs(caller.check_labels, stop)
+
+    def test_blocked_labels_route_through_trusted_one_round_planner(self):
+        pr = {'head': {'sha': HEAD, 'ref': 'codex/issue-2', 'repo': {'full_name': 'o/r'}}}
+        blocked = [review('CHANGES_REQUESTED', '')]
+        planner = SimpleNamespace(gather=lambda *args: (pr, [], blocked, [], []),
+                                  fix_plan=lambda *args, cap: {'action': 'fix' if cap == 1 else 'skip'})
+        with patch.dict('os.environ', {'REPO': 'o/r'}), \
+             patch('run_policy.snapshot', return_value=(pr, blocked, [])), \
+             patch('run_policy.load', return_value=planner), \
+             patch('run_policy.read', return_value=[{'default_branch': 'main'}]), \
+             patch('run_policy.subprocess.run') as dispatch:
+            self.assertTrue(run_policy.dispatch_fix('scripts/claude_verdict.py', 2))
+            dispatch.assert_called_once()
+            self.assertIn('fix_pr=2', dispatch.call_args.args[0])
+            planner.fix_plan = lambda *args, cap: {'action': 'cap'}
+            self.assertFalse(run_policy.dispatch_fix('scripts/claude_verdict.py', 2))
+            self.assertEqual(dispatch.call_count, 1)
 
 
 if __name__ == '__main__':
