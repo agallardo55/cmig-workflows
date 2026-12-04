@@ -52,6 +52,24 @@ normal Claude requirements for Dependabot. No secrets are stored here.
 
 ### High-tier instruction-only approvals without extra model rounds
 
+For the strictly allowlisted instruction-sync diff, the gate can recognize Adam's
+`approved-sensitive` label event without removing `needs:adam` / `adam:needed`.
+It requires the current label, its latest event to be `labeled` by exactly
+`agallardo55` with type `User`, and that event at or after both head author and
+committer timestamps. It fetches the complete files/events and rechecks the head
+and labels. Only the exact paths in `INSTRUCTION_PATHS` and Markdown beneath
+`_archive/agent-instructions/` qualify, including rename sources. Any mixed file
+keeps the owner stop. `claude:changes`, `blocked`, and `needs-decision` always block.
+CI and clean current-head Claude evidence still run; the controller still refuses
+instruction files and `lane:adam-approves`. This is gate clearance, never auto-merge.
+
+Only Adam applies that label; this code never writes it. GitHub records an
+owner-owned PAT as the same User actor, so event provenance cannot distinguish a
+human click from that PAT. Existing bot prohibitions on applying approval labels
+remain mandatory; this PR neither reads credentials nor changes token setup.
+Likewise, author/committer timestamps are commit metadata, not cryptographic push
+time: re-apply approval after a changed head; do not backdate commits to reuse it.
+
 1. Before implementation, link the scoped local issue and Adam's exact
    `APPROVED — PROCEED` comment in the PR body; record High risk independently
    from the runtime money/auth/data declaration. A bot cannot author that approval.

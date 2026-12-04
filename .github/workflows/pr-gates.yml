@@ -145,12 +145,12 @@ jobs:
         \ \"$bin/planted\"; expect_fail \"symlink into the toolcache\"; sudo rm \"$bin/planted\"\nchmod 0755 \"$HOME\"; expect_fail \"readable runner HOME\"; chmod\
         \ 0700 \"$HOME\"\nbash scripts/codex_agent_sandbox.sh verify\n"
   review:
-    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize"]'),
+    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
       github.event.action)))) && !github.event.pull_request.draft && 'review' || 'review (not needed)' }}
     needs:
     - ci
     if: (!cancelled() && !contains(needs.*.result, 'failure') && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && (github.event_name == 'pull_request'
-      && contains(fromJSON('["opened","synchronize"]'), github.event.action)))) && !github.event.pull_request.draft
+      && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)))) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:

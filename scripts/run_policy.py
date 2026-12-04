@@ -7,9 +7,75 @@ import importlib.util
 import os
 from pathlib import Path
 import sys
+from datetime import datetime
 
 from review_policy import read, rows, snapshot, verdict
 from dependabot_eligibility import decide
+
+INSTRUCTION_PATHS = {
+    'AGENTS.md', 'CLAUDE.md', 'AGENT-LOCAL-NOTES.md', 'CLAUDE-LOCAL-NOTES.md',
+    'DECISIONS-LOG.md', 'scripts/test_agent_docs_sync.py',
+    'scripts/test_claude_builder.py', 'test/agent-docs-sync.test.js',
+}
+OWNER_STOPS = {'needs:adam', 'adam:needed'}
+HARD_STOPS = {'claude:changes', 'blocked', 'needs-decision'}
+
+
+def instruction_only(files):
+    if not files:
+        return False
+    for item in files:
+        if not item.get('filename'):
+            return False
+        for path in (item['filename'], item.get('previous_filename')):
+            if path is None:
+                continue
+            if (not isinstance(path, str) or path.startswith('/')
+                    or any(p in ('', '.', '..') for p in path.split('/'))):
+                return False
+            if path not in INSTRUCTION_PATHS and not (
+                    path.startswith('_archive/agent-instructions/') and path.endswith('.md')):
+                return False
+    return True
+
+
+def owner_approved_instruction(pr, files, commit, events):
+    """Narrow label-stop clearance, not code review or merge authorization."""
+    labels = {l['name'] for l in pr.get('labels', [])}
+    if (not OWNER_STOPS & labels or HARD_STOPS & labels
+            or 'approved-sensitive' not in labels
+            or len(files) != pr.get('changed_files') or not instruction_only(files)
+            or commit.get('sha') != pr['head']['sha']):
+        return False
+    dates = [(commit.get('commit', {}).get(kind) or {}).get('date')
+             for kind in ('author', 'committer')]
+    if not all(dates):
+        return False
+    stamp = lambda value: datetime.fromisoformat(value.replace('Z', '+00:00'))
+    head_time = max(map(stamp, dates))
+    changes = [e for e in events if e.get('event') in ('labeled', 'unlabeled')
+               and (e.get('label') or {}).get('name') == 'approved-sensitive']
+    if not changes:
+        return False
+    latest = max(changes, key=lambda e: (stamp(e['created_at']), int(e['id'])))
+    actor = latest.get('actor') or {}
+    return (latest['event'] == 'labeled' and actor.get('login') == 'agallardo55'
+            and actor.get('type') == 'User' and stamp(latest['created_at']) >= head_time)
+
+
+def owner_clearance(pr):
+    repo = os.environ['REPO']
+    number = int(pr['number'])
+    path = f'repos/{repo}/pulls/{number}'
+    head = pr['head']['sha']
+    files = rows(path + '/files?per_page=100')
+    commit, = read(f'repos/{repo}/commits/{head}')
+    events = rows(f'repos/{repo}/issues/{number}/events?per_page=100')
+    current, = read(path)
+    if (current['state'] != 'open' or current['head']['sha'] != head
+            or current.get('labels') != pr.get('labels')):
+        return False
+    return owner_approved_instruction(current, files, commit, events)
 
 
 def dependency_fast_path(pr, files, commits, checks):
@@ -78,6 +144,15 @@ def main():
             raise caller.GateBlock('Final current-head Claude verdict is ' + state,
                                    'failed', 'claude_changes' if state == 'blocked' else 'review_missing')
         caller.check_claude = check
+        original_labels = caller.check_labels
+        def check_labels(pr, *args, **kwargs):
+            names = {label['name'] for label in pr.get('labels', [])}
+            if OWNER_STOPS & names and not HARD_STOPS & names and owner_clearance(pr):
+                # Never remove live labels. Only this gate invocation recognizes
+                # the owner's exact-head authorization for the allowlisted diff.
+                pr = dict(pr, labels=[l for l in pr['labels'] if l['name'] not in OWNER_STOPS])
+            return original_labels(pr, *args, **kwargs)
+        caller.check_labels = check_labels
         caller.run_gate()
     elif mode == 'merge':
         if not callable(getattr(caller, 'verdict', None)):

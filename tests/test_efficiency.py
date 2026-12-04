@@ -143,7 +143,7 @@ class AdapterTests(unittest.TestCase):
     def test_gate_uses_final_review_but_retains_owner_stop(self):
         class Block(RuntimeError):
             pass
-        caller = SimpleNamespace(check_claude=lambda *args: None, GateBlock=Block)
+        caller = SimpleNamespace(check_claude=lambda *args: None, check_labels=lambda *args: None, GateBlock=Block)
         reviews = [review('CHANGES_REQUESTED', ''),
                    review('COMMENTED', 'No changes are requested.', 2)]
         def gate():
@@ -154,6 +154,87 @@ class AdapterTests(unittest.TestCase):
              patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
             with self.assertRaisesRegex(Block, 'Owner stop remains'):
                 run_policy.main()
+
+
+class OwnerInstructionTests(unittest.TestCase):
+    def setUp(self):
+        self.pr = {'number': 2, 'head': {'sha': HEAD}, 'changed_files': 2,
+                   'labels': [{'name': n} for n in ('needs:adam', 'approved-sensitive')]}
+        self.files = [{'filename': 'AGENTS.md'}, {'filename': 'CLAUDE.md'}]
+        self.commit = {'sha': HEAD, 'commit': {
+            'author': {'date': '2026-12-03T20:00:00Z'},
+            'committer': {'date': '2026-12-03T20:01:00Z'}}}
+        self.events = [{'id': 1, 'event': 'labeled', 'label': {'name': 'approved-sensitive'},
+                        'actor': {'login': 'agallardo55', 'type': 'User'},
+                        'created_at': '2026-12-03T20:02:00Z'}]
+
+    def clearance(self):
+        return run_policy.owner_approved_instruction(self.pr, self.files, self.commit, self.events)
+
+    def test_1_owner_after_head_instruction_sync_green_ci_clean_review(self):
+        self.assertTrue(self.clearance())
+        class Block(RuntimeError):
+            pass
+        def labels(pr):
+            if {l['name'] for l in pr['labels']} & run_policy.OWNER_STOPS:
+                raise Block('gate_label')
+        caller = SimpleNamespace(check_labels=labels, check_claude=lambda *args: None, GateBlock=Block)
+        ci = {'conclusion': 'success'}
+        def gate():
+            caller.check_labels(self.pr)
+            caller.check_claude([review('COMMENTED', 'No changes are requested.')], [], HEAD)
+            if ci['conclusion'] != 'success':
+                raise Block('ci_failure')
+        caller.run_gate = gate
+        with patch('run_policy.load', return_value=caller), \
+             patch('run_policy.owner_clearance', side_effect=lambda pr: self.clearance()), \
+             patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
+            run_policy.main()
+            ci['conclusion'] = 'failure'
+            with self.assertRaisesRegex(Block, 'ci_failure'):
+                run_policy.main()
+        self.assertIn({'name': 'needs:adam'}, self.pr['labels'])
+
+    def test_2_bot_applied_approval_blocks(self):
+        for login, kind in [('github-actions[bot]', 'Bot'), ('claude[bot]', 'Bot'),
+                            ('agallardo55', 'Bot'), ('other', 'User')]:
+            self.events[0]['actor'] = {'login': login, 'type': kind}
+            self.assertFalse(self.clearance())
+
+    def test_3_stale_approval_before_new_head_blocks(self):
+        self.commit['commit']['committer']['date'] = '2026-12-03T20:03:00Z'
+        self.assertFalse(self.clearance())
+        self.commit['commit']['author']['date'] = '2026-12-03T20:04:00Z'
+        self.commit['commit']['committer']['date'] = '2026-12-03T20:00:00Z'
+        self.assertFalse(self.clearance())
+
+    def test_4_any_non_allowlisted_or_renamed_file_blocks(self):
+        for name in ('.github/workflows/pr-gates.yml', 'supabase/migrations/01.sql',
+                     'src/billing/stripe.ts', 'scripts/codex_gate.py', 'scripts/lane_check.py'):
+            self.files[1] = {'filename': name}
+            self.assertFalse(self.clearance())
+            self.files[1] = {'filename': 'CLAUDE.md', 'previous_filename': name}
+            self.assertFalse(self.clearance())
+        self.files[1] = {'filename': '_archive/agent-instructions/../../source.md'}
+        self.assertFalse(self.clearance())
+
+    def test_5_hard_stop_never_cleared(self):
+        for stop in ('claude:changes', 'blocked', 'needs-decision'):
+            self.pr['labels'].append({'name': stop})
+            self.assertFalse(self.clearance())
+            self.pr['labels'].pop()
+
+    def test_6_final_clean_comment_supersedes_old_same_head_request(self):
+        self.assertTrue(self.clearance())
+        self.assertEqual(verdict([review('CHANGES_REQUESTED', '', 1),
+                                  review('COMMENTED', 'No changes are requested.', 2)], [], HEAD), 'clean')
+
+    def test_removed_label_incomplete_diff_or_later_bot_relabel_blocks(self):
+        self.events.append(dict(self.events[0], id=2, event='unlabeled', created_at='2026-12-03T20:03:00Z'))
+        self.assertFalse(self.clearance())
+        self.events.pop()
+        self.pr['changed_files'] = 3
+        self.assertFalse(self.clearance())
 
     def test_merge_keeps_controller_and_lane_restrictions(self):
         caller = SimpleNamespace(verdict=lambda *args: 'blocked')
