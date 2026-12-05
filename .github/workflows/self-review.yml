@@ -42,13 +42,23 @@ jobs:
           PR: ${{ github.event.pull_request.number || inputs.pr_number }}
           WANT_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
         run: python3 .review-policy/scripts/review_policy.py
+      - name: Require explicit Infisical repository variables
+        if: steps.guard.outputs.run == 'true'
+        env:
+          IDENTITY_ID: ${{ vars.INFISICAL_IDENTITY_ID }}
+          PROJECT_SLUG: ${{ vars.INFISICAL_PROJECT_SLUG }}
+        run: |
+          if [ -z "$IDENTITY_ID" ] || [ -z "$PROJECT_SLUG" ]; then
+            echo '::error::Set repository variables INFISICAL_IDENTITY_ID and INFISICAL_PROJECT_SLUG before running self-review.'
+            exit 1
+          fi
       - name: Load existing Claude OAuth credential through OIDC
         if: steps.guard.outputs.run == 'true'
         uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
         with:
           method: oidc
-          identity-id: ${{ vars.INFISICAL_IDENTITY_ID || 'baa161ba-3b63-45e0-ab68-a658b83a88fb' }}
-          project-slug: ${{ vars.INFISICAL_PROJECT_SLUG || 'cmig-shared-g-fc-f' }}
+          identity-id: ${{ vars.INFISICAL_IDENTITY_ID }}
+          project-slug: ${{ vars.INFISICAL_PROJECT_SLUG }}
           env-slug: prod
           secret-path: /CI
           secret-name: CLAUDE_CODE_OAUTH_TOKEN
