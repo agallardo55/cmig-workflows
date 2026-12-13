@@ -1,0 +1,188 @@
+# Candidate; compatibility review required before caller activation.
+name: cmig-os-build
+permissions:
+  contents: read
+jobs:
+  select:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'codex:ready'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      issues: ${{ steps.select.outputs.issues }}
+      issue: ${{ steps.pick.outputs.issue }}
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - id: select
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CODEX_BATCH: ${{ github.event_name != 'workflow_dispatch' || inputs.batch }}
+        CODEX_FIX_PR: ${{ github.event_name == 'workflow_dispatch' && inputs.fix_pr || '' }}
+      run: python3 scripts/codex_build.py select
+    - id: pick
+      env:
+        ISSUES: ${{ steps.select.outputs.issues }}
+        EVENT_ISSUE: ${{ github.event.issue.number || '' }}
+      run: "python3 - <<'PY'\nimport json, os\nissues = [int(n) for n in json.loads(os.environ.get('ISSUES') or '[]')]\nevent = os.environ.get('EVENT_ISSUE', '')\n\
+        pick = int(event) if event and int(event) in issues else (issues[0] if issues else '')\nprint(f'Building issue: {pick or \"none\"} (candidates {issues})')\n\
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:\n    out.write(f'issue={pick}\\n')\nPY\n"
+  build:
+    needs: select
+    if: needs.select.outputs.issue != ''
+    concurrency:
+      group: codex-build-${{ needs.select.outputs.mode || 'issue' }}-${{ needs.select.outputs.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: '24'
+        cache: npm
+    - name: Install Codex CLI
+      run: npm install -g @openai/codex@0.170.0
+    - name: Load shared CI keys (Infisical /CI via OIDC, fail-closed)
+      uses: ./.github/actions/infisical-secrets
+      with:
+        optional-keys: CODEX_AUTH_JSON OPENAI_API_KEY
+    - name: Preflight credentials (no issue changes)
+      id: auth
+      run: python3 scripts/codex_build.py install-auth --dest "$RUNNER_TEMP/codex-auth"
+    - name: Preflight OpenAI API key (API fallback only)
+      if: steps.auth.outputs.auth_mode == 'api'
+      run: "set -uo pipefail\ncode=\"$(printf 'header = \"Authorization: Bearer %s\"\\n' \"$OPENAI_API_KEY\" \\\n  | curl -sS --config - -o /dev/null -w '%{http_code}'\
+        \ --max-time 20 https://api.openai.com/v1/models)\" || code=000\nif [ \"$code\" = 401 ]; then\n  echo \"::error title=Setup error::OPENAI_API_KEY (Infisical\
+        \ prod /CI) was rejected by api.openai.com (HTTP 401). Rotate it in Infisical. Publish will only comment on the issue (no label change).\"\n  exit 1\nelif\
+        \ [ \"$code\" != 200 ]; then\n  echo \"::warning::OpenAI key preflight returned HTTP $code; continuing.\"\nfi\necho \"Credential preflight passed.\"\n"
+    - name: Read immutable core rules
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: 776715bdbb0ce31e7da3d935552603f871226cbd
+        path: .cmig-standards
+        persist-credentials: false
+        sparse-checkout: INVARIANTS.md
+    - name: Prepare issue or fix round (read-only token)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        MODE: ${{ needs.select.outputs.mode }}
+      run: "if [ \"$MODE\" = fix ]; then\n  python3 scripts/codex_build.py prepare-fix --pr \"$ISSUE_NUMBER\"\nelse\n  python3 scripts/codex_build.py prepare --issue\
+        \ \"$ISSUE_NUMBER\"\nfi\n"
+    - name: Inject verified immutable core rules into agent context
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        CMIG_INVARIANTS_SHA256: 487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d
+      run: python3 scripts/pilot_invariants.py "$RUNNER_TEMP/codex-out-$ISSUE_NUMBER/context.json" .cmig-standards/INVARIANTS.md
+    - name: Run Codex as an unprivileged user (no GitHub or publishing credentials)
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+      run: "set -euo pipefail\nagent_home=/home/codex-agent\nbash scripts/codex_agent_sandbox.sh setup\nsudo cp -a \"$GITHUB_WORKSPACE\" \"$agent_home/work\"\nsudo\
+        \ mkdir -p \"$agent_home/tmp\"\nsudo cp -a \"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER\" \"$agent_home/tmp/\"\nif [ -f \"$RUNNER_TEMP/codex-auth/auth.json\" ];\
+        \ then\n  sudo install -d -m 700 -o codex-agent -g codex-agent \"$agent_home/.codex\"\n  sudo install -m 600 -o codex-agent -g codex-agent \"$RUNNER_TEMP/codex-auth/auth.json\"\
+        \ \"$agent_home/.codex/auth.json\"\n  sudo install -m 600 -o codex-agent -g codex-agent \"$RUNNER_TEMP/codex-auth/config.toml\" \"$agent_home/.codex/config.toml\"\
+        \n  rm -f \"$RUNNER_TEMP/codex-auth/auth.json\"\nfi\nsudo chown -R codex-agent: \"$agent_home\"\n# exec enters the sandbox and re-runs the fail-closed checks;\
+        \ sudo env_reset\n# drops every runner/Actions variable. ChatGPT auth is a file under\n# the agent home; API-key fallback still keeps OPENAI_API_KEY.\nset\
+        \ +e\nAGENT_CWD=\"$agent_home/work\" bash scripts/codex_agent_sandbox.sh exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" python3 scripts/codex_build.py agent --issue\
+        \ \"$ISSUE_NUMBER\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"\nexit \"$rc\"\n"
+    - name: Collect agent hand-off (regular files only)
+      if: always()
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+      run: "set -uo pipefail\n# Defense in depth: never resolve tools through the runner PATH after the\n# agent ran (the sandbox already keeps it read-only to codex-agent).\n\
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin\nsudo pkill -KILL -u codex-agent 2>/dev/null || true\nsrc=\"/home/codex-agent/tmp/codex-out-$ISSUE_NUMBER\"\nstaging=\"\
+        $RUNNER_TEMP/agent-files-$ISSUE_NUMBER\"\nmkdir -p \"$staging\"\n# Read as codex-agent, never as root: a swapped-in symlink can only\n# expose what the agent\
+        \ could already read.\nfor f in changes.patch pr-body.md usage.json; do\n  if sudo -u codex-agent test -f \"$src/$f\" && ! sudo -u codex-agent test -L \"\
+        $src/$f\"; then\n    # Redirect runs as the trusted runner, intentionally.\n    # shellcheck disable=SC2024\n    sudo -u codex-agent cat -- \"$src/$f\" >\
+        \ \"$staging/$f\" || rm -f \"$staging/$f\"\n  fi\ndone\n# Lock the account so nothing it left behind can run again.\nsudo usermod --lock --expiredate 1 codex-agent\
+        \ 2>/dev/null || true\nsudo pkill -KILL -u codex-agent 2>/dev/null || true\npython3 scripts/codex_build.py collect --issue \"$ISSUE_NUMBER\" --staging \"\
+        $staging\" \\\n  --agent-exit \"$(cat \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\" 2>/dev/null || true)\"\nls -l \"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER\"\n"
+    - name: Hand off to the publish job (data only)
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: codex-build-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-out-${{ needs.select.outputs.issue }}
+        if-no-files-found: warn
+        retention-days: 3
+  publish:
+    needs:
+    - select
+    - build
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.issue != '' }}
+    concurrency:
+      group: codex-publish-${{ needs.select.outputs.mode || 'issue' }}-${{ needs.select.outputs.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Download agent hand-off (data only)
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: codex-build-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-out-${{ needs.select.outputs.issue }}
+    - name: Load publishing token (Infisical /CI via OIDC, fail-closed)
+      uses: ./.github/actions/infisical-secrets
+      with:
+        keys: CODEX_PR_TOKEN
+    - name: Preflight publishing token (no issue changes)
+      env:
+        REPO: ${{ github.repository }}
+      run: "set -uo pipefail\nif ! GH_TOKEN=\"$CODEX_PR_TOKEN\" gh api \"repos/$REPO\" --silent 2>/dev/null; then\n  echo \"::error title=Setup error::CODEX_PR_TOKEN\
+        \ (Infisical prod /CI) cannot read $REPO. Fix the token's repo access in Infisical. The issue was not touched.\"\n  exit 1\nfi\necho \"Publishing token preflight\
+        \ passed.\"\n"
+    - name: Publish one issue or fix round
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        MODE: ${{ needs.select.outputs.mode }}
+      run: "if [ \"$MODE\" = fix ]; then\n  python3 scripts/codex_build.py publish-fix --pr \"$ISSUE_NUMBER\"\nelse\n  python3 scripts/codex_build.py publish --issue\
+        \ \"$ISSUE_NUMBER\"\nfi\n"
+    - name: Cap repeated issue tooling failures (trusted publisher only)
+      if: failure() && needs.select.outputs.mode != 'fix'
+      env:
+        GH_TOKEN: ${{ env.CODEX_PR_TOKEN }}
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        CODEX_TOOLING_FAILURE_LIMIT: '2'
+      run: python3 scripts/codex_tooling_cap.py --issue "$ISSUE_NUMBER"
+    - name: Retain per-issue outcome (no agent output or secrets)
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: codex-evidence-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-evidence-${{ needs.select.outputs.issue }}.json
+        if-no-files-found: error
+'on':
+  workflow_call:
+    inputs:
+      batch:
+        description: Candidate pool of up to three ready issues (false = one); each run builds one issue
+        type: boolean
+        default: true
+      fix_pr:
+        description: Claude review fix round for this codex/issue-N PR (set by codex-fix-route)
+        type: string
+        default: ''
