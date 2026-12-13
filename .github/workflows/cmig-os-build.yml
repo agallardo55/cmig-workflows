@@ -1,0 +1,287 @@
+# Candidate; inference blocked until a reviewed credential broker exists.
+name: cmig-os-build
+permissions:
+  contents: read
+jobs:
+  select:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'codex:ready'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: read
+    outputs:
+      issues: ${{ steps.select.outputs.issues }}
+      issue: ${{ steps.pick.outputs.issue }}
+      mode: ${{ steps.select.outputs.mode }}
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        persist-credentials: false
+    - name: Stage trusted helpers before any workspace execution
+      run: |
+        set -euo pipefail
+        test ! -e "$RUNNER_TEMP/trusted"
+        sudo install -d -o root -g root -m 0755 "$RUNNER_TEMP/trusted"
+        for helper in codex_build.py codex_agent_sandbox.sh pilot_invariants.py codex_tooling_cap.py; do
+          test -f "scripts/$helper" && test ! -L "scripts/$helper"
+          sudo install -o root -g root -m 0444 "scripts/$helper" "$RUNNER_TEMP/trusted/$helper"
+        done
+        # The trusted sandbox checker also uses isolated Python, not cwd/user imports.
+        sudo sed -i 's/as_agent \/ python3 - sandbox-check/as_agent \/ python3 -I - sandbox-check/' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh"
+        grep -F 'as_agent / python3 -I - sandbox-check' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh" >/dev/null
+    - id: select
+      env:
+        GH_TOKEN: ${{ github.token }}
+        CODEX_BATCH: ${{ github.event_name != 'workflow_dispatch' || inputs.batch }}
+        CODEX_FIX_PR: ${{ github.event_name == 'workflow_dispatch' && inputs.fix_pr || '' }}
+      run: python3 -I "$RUNNER_TEMP/trusted/codex_build.py" select
+    - id: pick
+      env:
+        ISSUES: ${{ steps.select.outputs.issues }}
+        EVENT_ISSUE: ${{ github.event.issue.number || '' }}
+      run: |
+        python3 -I - <<'PY'
+        import json, os
+        issues = [int(n) for n in json.loads(os.environ.get('ISSUES') or '[]')]
+        event = os.environ.get('EVENT_ISSUE', '')
+        pick = int(event) if event and int(event) in issues else (issues[0] if issues else '')
+        print(f'Building issue: {pick or "none"} (candidates {issues})')
+        with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
+            out.write(f'issue={pick}\n')
+        PY
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.hooksPath
+      GIT_CONFIG_VALUE_0: /dev/null
+  build:
+    needs: select
+    if: needs.select.outputs.issue != ''
+    concurrency:
+      group: codex-build-${{ needs.select.outputs.mode || 'issue' }}-${{ needs.select.outputs.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      issues: read
+      pull-requests: read
+      checks: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Stage trusted helpers before any workspace execution
+      run: |
+        set -euo pipefail
+        test ! -e "$RUNNER_TEMP/trusted"
+        sudo install -d -o root -g root -m 0755 "$RUNNER_TEMP/trusted"
+        for helper in codex_build.py codex_agent_sandbox.sh pilot_invariants.py codex_tooling_cap.py; do
+          test -f "scripts/$helper" && test ! -L "scripts/$helper"
+          sudo install -o root -g root -m 0444 "scripts/$helper" "$RUNNER_TEMP/trusted/$helper"
+        done
+        # The trusted sandbox checker also uses isolated Python, not cwd/user imports.
+        sudo sed -i 's/as_agent \/ python3 - sandbox-check/as_agent \/ python3 -I - sandbox-check/' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh"
+        grep -F 'as_agent / python3 -I - sandbox-check' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh" >/dev/null
+    - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+      with:
+        node-version: '24'
+        cache: npm
+    - name: Install Codex CLI
+      run: npm install -g @openai/codex@0.170.0
+    - name: Read immutable core rules
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        repository: agallardo55/cmig-workflows
+        ref: 776715bdbb0ce31e7da3d935552603f871226cbd
+        path: .cmig-standards
+        persist-credentials: false
+        sparse-checkout: INVARIANTS.md
+    - name: Verify pinned core rules before helpers read them
+      run: |
+        set -euo pipefail
+        test -f .cmig-standards/INVARIANTS.md && test ! -L .cmig-standards/INVARIANTS.md
+        printf '%s  %s\n' '487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d' '.cmig-standards/INVARIANTS.md' | sha256sum -c -
+        sudo install -o root -g root -m 0444 .cmig-standards/INVARIANTS.md "$RUNNER_TEMP/trusted/INVARIANTS.md"
+    - name: Require a credential broker before inference
+      id: credentials
+      run: |
+        echo "::error title=Setup error::Credentialed inference is disabled: this same-UID Codex runner cannot hide auth.json or raw API keys from agent commands. A separately reviewed credential broker and egress boundary are required."
+        exit 1
+    - name: Prepare issue or fix round (read-only token)
+      env:
+        GH_TOKEN: ${{ github.token }}
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        MODE: ${{ needs.select.outputs.mode }}
+      run: |
+        if [ "$MODE" = fix ]; then
+          python3 -I "$RUNNER_TEMP/trusted/codex_build.py" prepare-fix --pr "$ISSUE_NUMBER"
+        else
+          python3 -I "$RUNNER_TEMP/trusted/codex_build.py" prepare --issue "$ISSUE_NUMBER"
+        fi
+    - name: Inject verified immutable core rules into agent context
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        CMIG_INVARIANTS_SHA256: 487d157517df0dac7a6f661114716fbf22ae8878d4db99e1a9f87baa200ed23d
+      run: python3 -I "$RUNNER_TEMP/trusted/pilot_invariants.py" "$RUNNER_TEMP/codex-out-$ISSUE_NUMBER/context.json" "$RUNNER_TEMP/trusted/INVARIANTS.md"
+    - name: Run Codex as an unprivileged user (no GitHub or publishing credentials)
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+      run: |
+        set -euo pipefail
+        # Defense in depth: no model credential may enter this sandbox, even after a
+        # future broker implementation. The current credential gate never emits ready.
+        agent_home=/home/codex-agent
+        env -u OPENAI_API_KEY -u CODEX_API_KEY -u CODEX_AUTH_JSON \
+          bash "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh" setup
+        sudo cp -a "$GITHUB_WORKSPACE" "$agent_home/work"
+        sudo mkdir -p "$agent_home/tmp"
+        sudo cp -a "$RUNNER_TEMP/codex-out-$ISSUE_NUMBER" "$agent_home/tmp/"
+        sudo chown -R codex-agent: "$agent_home"
+        # Send the root-owned staged driver on stdin: the agent never executes its
+        # mutable workspace copy. Python isolation excludes cwd, user-site and PYTHONPATH.
+        set +e
+        AGENT_CWD="$agent_home/work" env -u OPENAI_API_KEY -u CODEX_API_KEY -u CODEX_AUTH_JSON \
+          bash "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh" exec \
+          RUNNER_TEMP="$agent_home/tmp" GIT_CONFIG_COUNT=1 \
+          GIT_CONFIG_KEY_0=core.hooksPath GIT_CONFIG_VALUE_0=/dev/null \
+          python3 -I - agent --issue "$ISSUE_NUMBER" < "$RUNNER_TEMP/trusted/codex_build.py"
+        rc=$?
+        echo "$rc" > "$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER"
+        exit "$rc"
+      if: steps.credentials.outputs.ready == 'true'
+    - name: Collect agent hand-off (regular files only)
+      if: always() && steps.credentials.outputs.ready == 'true'
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+      run: |
+        set -uo pipefail
+        # Defense in depth: never resolve tools through the runner PATH after the
+        # agent ran (the sandbox already keeps it read-only to codex-agent).
+        export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+        sudo pkill -KILL -u codex-agent 2>/dev/null || true
+        src="/home/codex-agent/tmp/codex-out-$ISSUE_NUMBER"
+        staging="$RUNNER_TEMP/agent-files-$ISSUE_NUMBER"
+        mkdir -p "$staging"
+        # Read as codex-agent, never as root: a swapped-in symlink can only
+        # expose what the agent could already read.
+        for f in changes.patch pr-body.md usage.json; do
+          if sudo -u codex-agent test -f "$src/$f" && ! sudo -u codex-agent test -L "$src/$f"; then
+            # Redirect runs as the trusted runner, intentionally.
+            # shellcheck disable=SC2024
+            sudo -u codex-agent cat -- "$src/$f" > "$staging/$f" || rm -f "$staging/$f"
+          fi
+        done
+        # Lock the account so nothing it left behind can run again.
+        sudo usermod --lock --expiredate 1 codex-agent 2>/dev/null || true
+        sudo pkill -KILL -u codex-agent 2>/dev/null || true
+        python3 -I "$RUNNER_TEMP/trusted/codex_build.py" collect --issue "$ISSUE_NUMBER" --staging "$staging" \
+          --agent-exit "$(cat "$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER" 2>/dev/null || true)"
+        ls -l "$RUNNER_TEMP/codex-out-$ISSUE_NUMBER"
+    - name: Hand off to the publish job (data only)
+      if: always() && steps.credentials.outputs.ready == 'true'
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: codex-build-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-out-${{ needs.select.outputs.issue }}
+        if-no-files-found: warn
+        retention-days: 3
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.hooksPath
+      GIT_CONFIG_VALUE_0: /dev/null
+    outputs:
+      credential_boundary_ready: ${{ steps.credentials.outputs.ready }}
+  publish:
+    needs:
+    - select
+    - build
+    if: ${{ !cancelled() && needs.select.result == 'success' && needs.select.outputs.issue != '' && needs.build.outputs.credential_boundary_ready == 'true'
+      }}
+    concurrency:
+      group: codex-publish-${{ needs.select.outputs.mode || 'issue' }}-${{ needs.select.outputs.issue }}
+      cancel-in-progress: false
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: read
+      id-token: write
+    steps:
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      with:
+        fetch-depth: 0
+        persist-credentials: false
+    - name: Stage trusted helpers before any workspace execution
+      run: |
+        set -euo pipefail
+        test ! -e "$RUNNER_TEMP/trusted"
+        sudo install -d -o root -g root -m 0755 "$RUNNER_TEMP/trusted"
+        for helper in codex_build.py codex_agent_sandbox.sh pilot_invariants.py codex_tooling_cap.py; do
+          test -f "scripts/$helper" && test ! -L "scripts/$helper"
+          sudo install -o root -g root -m 0444 "scripts/$helper" "$RUNNER_TEMP/trusted/$helper"
+        done
+        # The trusted sandbox checker also uses isolated Python, not cwd/user imports.
+        sudo sed -i 's/as_agent \/ python3 - sandbox-check/as_agent \/ python3 -I - sandbox-check/' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh"
+        grep -F 'as_agent / python3 -I - sandbox-check' "$RUNNER_TEMP/trusted/codex_agent_sandbox.sh" >/dev/null
+    - name: Download agent hand-off (data only)
+      continue-on-error: true
+      uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333
+      with:
+        name: codex-build-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-out-${{ needs.select.outputs.issue }}
+    - name: Load publishing token (Infisical /CI via OIDC, fail-closed)
+      uses: ./.github/actions/infisical-secrets
+      with:
+        keys: CODEX_PR_TOKEN
+    - name: Preflight publishing token (no issue changes)
+      env:
+        REPO: ${{ github.repository }}
+      run: |
+        set -uo pipefail
+        if ! GH_TOKEN="$CODEX_PR_TOKEN" gh api "repos/$REPO" --silent 2>/dev/null; then
+          echo "::error title=Setup error::CODEX_PR_TOKEN (Infisical prod /CI) cannot read $REPO. Fix the token's repo access in Infisical. The issue was not touched."
+          exit 1
+        fi
+        echo "Publishing token preflight passed."
+    - name: Publish one issue or fix round
+      env:
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        BASE_BRANCH: ${{ github.event.repository.default_branch }}
+        MODE: ${{ needs.select.outputs.mode }}
+      run: |
+        if [ "$MODE" = fix ]; then
+          python3 -I "$RUNNER_TEMP/trusted/codex_build.py" publish-fix --pr "$ISSUE_NUMBER"
+        else
+          python3 -I "$RUNNER_TEMP/trusted/codex_build.py" publish --issue "$ISSUE_NUMBER"
+        fi
+    - name: Cap repeated issue tooling failures (trusted publisher only)
+      if: failure() && needs.select.outputs.mode != 'fix'
+      env:
+        GH_TOKEN: ${{ env.CODEX_PR_TOKEN }}
+        ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        CODEX_TOOLING_FAILURE_LIMIT: '2'
+      run: python3 -I "$RUNNER_TEMP/trusted/codex_tooling_cap.py" --issue "$ISSUE_NUMBER"
+    - name: Retain per-issue outcome (no agent output or secrets)
+      if: always()
+      uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+      with:
+        name: codex-evidence-${{ needs.select.outputs.issue }}
+        path: ${{ runner.temp }}/codex-evidence-${{ needs.select.outputs.issue }}.json
+        if-no-files-found: error
+    env:
+      GIT_CONFIG_COUNT: '1'
+      GIT_CONFIG_KEY_0: core.hooksPath
+      GIT_CONFIG_VALUE_0: /dev/null
+'on':
+  workflow_call:
+    inputs:
+      batch:
+        description: Candidate pool of up to three ready issues (false = one); each run builds one issue
+        type: boolean
+        default: true
+      fix_pr:
+        description: Claude review fix round for this codex/issue-N PR (set by codex-fix-route)
+        type: string
+        default: ''

@@ -1,0 +1,49 @@
+name: cmig-os-deploy
+on:
+  workflow_call:
+permissions: {}
+concurrency:
+  group: cmig-os-production-deploy
+  cancel-in-progress: false
+jobs:
+  deploy:
+    # DRAFT rule: only a future owner-reviewed adoption PR may remove false.
+    # AUTO_DEPLOY_ENABLED alone must never activate this proposal.
+    if: ${{ false && vars.AUTO_DEPLOY_ENABLED == 'true' && github.repository == 'agallardo55/cmig-os' && github.event.pull_request.merged == true && github.event.pull_request.base.ref == 'main' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    environment: production
+    permissions: {contents: read, pull-requests: read, checks: read, issues: write, id-token: write}
+    env:
+      REPO: ${{ github.repository }}
+      PR: ${{ github.event.pull_request.number }}
+      MERGE_SHA: ${{ github.event.pull_request.merge_commit_sha }}
+      AUTO_DEPLOY_ENABLED: ${{ vars.AUTO_DEPLOY_ENABLED }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with: {ref: '${{ github.event.pull_request.merge_commit_sha }}', fetch-depth: 0, persist-credentials: false}
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with: {node-version: '24', cache: npm}
+      - name: Verify gates before build and credentials
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 -c 'import os,sys; sys.path.insert(0,"scripts"); from auto_deploy import snapshot; snapshot(int(os.environ["PR"]), os.environ["MERGE_SHA"])'
+      - run: npm ci
+      - run: npm run build
+      - name: Load deployment credentials only after gated build
+        uses: ./.github/actions/infisical-secrets
+        with: {keys: 'CLOUDFLARE_API_TOKEN CLOUDFLARE_ACCOUNT_ID'}
+      - name: Record rollback target, deploy, smoke, restore on failure
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 scripts/auto_deploy.py
+      - name: Retain sanitized deployment record
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9
+        with:
+          name: cmig-os-deploy-${{ github.run_id }}
+          path: ${{ runner.temp }}/deploy-result.json
+          if-no-files-found: warn
+          retention-days: 30
+      - name: Publish deployment record and regression follow-up
+        if: always()
+        env: {GH_TOKEN: '${{ github.token }}'}
+        run: python3 scripts/deploy_report.py

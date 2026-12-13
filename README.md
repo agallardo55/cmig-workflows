@@ -1,5 +1,9 @@
 # CMIG reusable workflows
 
+cmig-os pilot: [new immutable release candidate](PILOT-RELEASE.md) for engineering
+issue 163. Its split-builder and disabled deploy entry points are additive;
+existing release tags and consumers are unchanged.
+
 Public, zero-secrets workflow source. Runtime credentials belong to the caller's
 Infisical identity or inherited Actions secrets, never to this repository.
 
