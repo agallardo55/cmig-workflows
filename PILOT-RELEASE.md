@@ -9,7 +9,9 @@ this PR's full commit SHA. No release/tag or caller cutover is claimed here.
 
 - `cmig-os-build.yml`: the app's split select/build/publish implementation from
   `52dda04bd81ba35fb11c772ae40c74e40da1c6ec`, with immutable Actions/CLI pins,
-  core-rule context injection and a publisher-only tooling-failure cap.
+  core-rule context injection and a publisher-only tooling-failure cap. Credentialed
+  inference now fails closed before prepare/agent execution until a separately
+  reviewed credential broker exists; no model credentials are loaded by this job.
 - `cmig-os-deploy.yml`: cmig-os-only proposal, with a literal `false` job guard.
   The companion app controller also has `POLICY_ADOPTED = False`. Setting
   `AUTO_DEPLOY_ENABLED=true` cannot activate this release candidate.
@@ -23,9 +25,42 @@ The app retains its `codex_build.py`, sandbox, Infisical loader, gate helpers an
 package scripts. The companion PR adds `codex_tooling_cap.py`,
 `pilot_invariants.py`, `auto_deploy.py` and `deploy_report.py`. The new builder
 uses the existing split-builder CLI and artifact layout. Both issue and fix
-modes retain CODEX_AUTH_JSON authentication; only the isolated publish job
-loads CODEX_PR_TOKEN. The cap runs there on issue tooling failures, never fixes.
-Pinned core rules are verified by SHA-256 before entering JSON agent context.
+modes retain the split CLI/artifact interfaces. The former CODEX_AUTH_JSON/API-key
+handoff is removed: no auth.json enters the agent home and raw model keys are
+explicitly stripped from the sandbox launch. Only the isolated publish job may
+load CODEX_PR_TOKEN, and it is now blocked unless the credential-boundary gate
+emits explicit readiness (the current fail-closed gate never does).
+
+Every job stages all four trusted helpers immediately after checkout into a
+root-owned, non-writable RUNNER_TEMP/trusted directory. Later privileged steps
+execute these copies using isolated Python; the agent driver is fed from the
+trusted copy on stdin, not executed from its writable workspace. The staged
+sandbox checker also uses Python -I. Git hooks are disabled through each job's
+GIT_CONFIG environment. Core rules pass inline sha256sum verification before
+being installed read-only beside the helpers and consumed by the injector.
+
+## Credential-boundary limitation (security review of PR 7)
+
+The pinned app helper invokes codex exec as codex-agent, then allows commands
+under that same Unix UID. Its native plan-auth path reads auth.json from that
+UID's home; its API fallback reads OPENAI_API_KEY/CODEX_API_KEY from that process's
+environment. Making the native auth file unreadable to codex-agent also makes it
+unreadable to Codex; a separate file owner or chmod alone cannot separate these
+processes. An ordinary refreshable ChatGPT login/API key is not a scoped per-run
+credential, and no issuer for such limited credentials is provided by this runner.
+
+The supplied sandbox uses unshare --mount only: it has no network namespace,
+egress proxy, endpoint allowlist or network-policy interface. It therefore cannot
+restrict model egress with an existing configuration flag. This PR does not claim
+that network confinement is implemented. A credential broker outside the agent
+UID, plus an enforced egress boundary, needs a separate reviewed implementation
+and authentication/protocol tests before inference can resume. Do not bypass the
+setup error or restore the native credential handoff to make a pilot run green.
+
+This candidate intentionally fails as a setup error rather than exposing model
+credentials, starting an unauthenticated agent, publishing artifacts from a skipped
+build, or misreporting a successful inference run. Existing app and shared builder
+entry points are unchanged; this remains an inactive pilot candidate.
 
 ## Activation is separate
 

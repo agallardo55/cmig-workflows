@@ -11,8 +11,8 @@ class Pilot(unittest.TestCase):
         build = data['jobs']['build']
         self.assertNotIn('CODEX_PR_TOKEN', str(build))
         self.assertNotIn('write', build['permissions'].get('contents', ''))
-        self.assertIn('CODEX_AUTH_JSON OPENAI_API_KEY', str(build))
-        self.assertIn('install-auth --dest', str(build))
+        self.assertNotIn('install-auth --dest', str(build))
+        self.assertFalse(any(s.get('uses') == './.github/actions/infisical-secrets' for s in build['steps']))
         publisher = data['jobs']['publish']
         self.assertIn('CODEX_PR_TOKEN', str(publisher))
         self.assertNotIn('codex_agent_sandbox.sh exec', str(publisher))
@@ -32,7 +32,7 @@ class Pilot(unittest.TestCase):
         inject = next(s for s in steps if s.get('name','').startswith('Inject verified'))
         agent = next(s for s in steps if s.get('name','').startswith('Run Codex as'))
         self.assertLess(steps.index(inject), steps.index(agent))
-        self.assertIn('scripts/pilot_invariants.py', inject['run'])
+        self.assertIn('$RUNNER_TEMP/trusted/pilot_invariants.py', inject['run'])
         self.assertEqual(len(inject['env']['CMIG_INVARIANTS_SHA256']), 64)
 
     def test_deploy_has_immutable_draft_latch_and_caller_kill_switch(self):
