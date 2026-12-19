@@ -1,7 +1,7 @@
 {
-  "commit": "98ebae568bb6cbeba932ad318cc3a1dd9cf6ee46",
+  "commit": "f589ece95fc008b8319d296b7d36faa696159a1f",
   "sha256": {
-    "review_policy.py": "05199a6810ac2ed3aba13bc4b6f3649fa79542f3e30bf1139a68084390c1b2f3",
+    "review_policy.py": "70c457ff0509d0cace44a3c005144495c295cbc59a2331ba6b71d048364e88c9",
     "run_policy.py": "a968536a195aba8bd0629168b132b7431bb1afe0586ab7bd94520b7a40b18466",
     "dependabot_eligibility.py": "5a309c8bc44b5634bd118dd224fef37660eebd817626ece0731e749b1e7fff9f"
   }

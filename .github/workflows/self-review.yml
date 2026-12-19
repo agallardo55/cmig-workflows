@@ -30,7 +30,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: agallardo55/cmig-workflows
-          ref: 98ebae568bb6cbeba932ad318cc3a1dd9cf6ee46
+          ref: f589ece95fc008b8319d296b7d36faa696159a1f
           path: .review-policy
           persist-credentials: false
           sparse-checkout: scripts
@@ -41,7 +41,8 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number || inputs.pr_number }}
           WANT_SHA: ${{ github.event.pull_request.head.sha || inputs.head_sha }}
-          CLAUDE_MAX_REVIEW_ROUNDS: ${{ vars.CLAUDE_MAX_REVIEW_ROUNDS || '2' }}
+          MAX_REVIEW_ROUNDS: ${{ vars.MAX_REVIEW_ROUNDS || vars.CLAUDE_MAX_REVIEW_ROUNDS || '2' }}
+          TRUSTED_REVIEWER_BOTS: ${{ vars.TRUSTED_REVIEWER_BOTS || 'claude[bot]' }}
         run: python3 .review-policy/scripts/review_policy.py
       - name: Require explicit Infisical repository variables
         if: steps.guard.outputs.run == 'true'
@@ -88,9 +89,9 @@ jobs:
             The exact verdict and Reviewed commit lines must be standalone. If posting is denied,
             report the denial instead of bypassing it. Never self-approve.
           claude_args: >-
-            --model claude-sonnet-5-5
-            --max-turns 8
-            --max-budget-usd 0.75
+            --model ${{ vars.REVIEWER_MODEL || 'claude-sonnet-5-5' }}
+            --max-turns ${{ vars.REVIEW_MAX_TURNS || '8' }}
+            --max-budget-usd ${{ vars.REVIEW_MAX_BUDGET_USD || '0.75' }}
             --allowedTools "Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*),Bash(gh pr review ${{ steps.guard.outputs.number }} --comment --body-file .cmig-self-review-${{ steps.guard.outputs.number }}.md),Write(.cmig-self-review-${{ steps.guard.outputs.number }}.md)"
             --disallowedTools "Bash(gh pr review *--approve*),Bash(gh pr review *--request-changes*),Bash(gh pr merge:*)"
       - name: Require an exact-head verdict
@@ -99,6 +100,7 @@ jobs:
           REPO: ${{ github.repository }}
           PR: ${{ steps.guard.outputs.number }}
           EXPECTED_HEAD: ${{ steps.guard.outputs.head_sha }}
+          TRUSTED_REVIEWER_BOTS: ${{ vars.TRUSTED_REVIEWER_BOTS || 'claude[bot]' }}
         run: |
           python3 - <<'PY'
           import os, sys

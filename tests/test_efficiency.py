@@ -314,14 +314,28 @@ class OvernightCapsAndFastPathTests(unittest.TestCase):
         ):
             self.assertFalse(run_policy.zero_risk_fast_path(pr, bad, checks), bad)
 
+    def test_trusted_reviewer_bots_allows_configured_bot_and_blocks_user_spoof(self):
+        gemini_bot = {'id': 1, 'user': {'login': 'gemini-reviewer[bot]', 'type': 'Bot'},
+                      'state': 'COMMENTED', 'body': 'No changes are requested.',
+                      'commit_id': HEAD, 'submitted_at': '2026-12-18T20:00:00Z'}
+        spoof_user = dict(gemini_bot, user={'login': 'gemini-reviewer[bot]', 'type': 'User'})
+        self.assertEqual(verdict([gemini_bot], [], HEAD), 'unknown')
+        with patch.dict('os.environ', {'TRUSTED_REVIEWER_BOTS': 'claude[bot],gemini-reviewer[bot]'}):
+            self.assertEqual(verdict([gemini_bot], [], HEAD), 'clean')
+            self.assertEqual(verdict([spoof_user], [], HEAD), 'unknown')
+
     def test_workflows_enforce_turn_budget_timeout_and_lean_gate_defaults(self):
         pr_gates = load(ROOT / '.github/workflows/pr-gates.yml')
+        self.assertEqual(pr_gates['env']['CLAUDE_REVIEW_MODEL'], "${{ vars.REVIEWER_MODEL || 'claude-sonnet-5-5' }}")
+        self.assertEqual(pr_gates['env']['REVIEW_MAX_TURNS'], "${{ vars.REVIEW_MAX_TURNS || '8' }}")
+        self.assertEqual(pr_gates['env']['REVIEW_MAX_BUDGET_USD'], "${{ vars.REVIEW_MAX_BUDGET_USD || '0.75' }}")
+        self.assertEqual(pr_gates['env']['TRUSTED_REVIEWER_BOTS'], "${{ vars.TRUSTED_REVIEWER_BOTS || 'claude[bot]' }}")
         for job_name in ('review', 'claude-review-dispatch'):
             steps = pr_gates['jobs'][job_name]['steps']
             claude = next(s for s in steps if s.get('id') == 'claude')
             args = claude['with']['claude_args']
-            self.assertIn('--max-turns 8', args)
-            self.assertIn('--max-budget-usd 0.75', args)
+            self.assertIn('--max-turns ${{ env.REVIEW_MAX_TURNS }}', args)
+            self.assertIn('--max-budget-usd ${{ env.REVIEW_MAX_BUDGET_USD }}', args)
             self.assertIn('do not read bot comment threads', claude['with']['prompt'])
         gate_steps = pr_gates['jobs']['gate-codex']['steps']
         self.assertNotIn("needs.readiness-check.result == 'failure'", gate_steps[0]['if'])
@@ -332,8 +346,9 @@ class OvernightCapsAndFastPathTests(unittest.TestCase):
         self_review = load(ROOT / '.github/workflows/self-review.yml')
         sr_claude = next(s for s in self_review['jobs']['claude-review']['steps']
                          if 'claude-code-action' in s.get('uses', ''))
-        self.assertIn('--max-turns 8', sr_claude['with']['claude_args'])
-        self.assertIn('--max-budget-usd 0.75', sr_claude['with']['claude_args'])
+        self.assertIn("--model ${{ vars.REVIEWER_MODEL || 'claude-sonnet-5-5' }}", sr_claude['with']['claude_args'])
+        self.assertIn("--max-turns ${{ vars.REVIEW_MAX_TURNS || '8' }}", sr_claude['with']['claude_args'])
+        self.assertIn("--max-budget-usd ${{ vars.REVIEW_MAX_BUDGET_USD || '0.75' }}", sr_claude['with']['claude_args'])
 
         codex_build = load(ROOT / '.github/workflows/codex-build.yml')
         self.assertEqual(codex_build['jobs']['build']['timeout-minutes'], 20)

@@ -23,7 +23,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: 98ebae568bb6cbeba932ad318cc3a1dd9cf6ee46
+        ref: f589ece95fc008b8319d296b7d36faa696159a1f
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -35,6 +35,7 @@ jobs:
         EVENT_ACTION: ${{ github.event.action }}
         AUTO_MERGE_DISABLED: ${{ vars.AUTO_MERGE_DISABLED }}
         CODEX_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
+        TRUSTED_REVIEWER_BOTS: ${{ vars.TRUSTED_REVIEWER_BOTS || 'claude[bot]' }}
       run: python3 .cmig-policy/scripts/run_policy.py merge scripts/full_speed_merge.py
 'on':
   workflow_call:
