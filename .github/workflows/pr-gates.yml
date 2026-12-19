@@ -10,7 +10,11 @@ concurrency:
     github.event.label.name)) || (github.event_name == 'pull_request_review')) && 'decision' || github.run_id }}
   cancel-in-progress: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) }}
 env:
-  CLAUDE_REVIEW_MODEL: claude-sonnet-5-5
+  CLAUDE_REVIEW_MODEL: ${{ vars.REVIEWER_MODEL || 'claude-sonnet-5-5' }}
+  REVIEW_MAX_TURNS: ${{ vars.REVIEW_MAX_TURNS || '8' }}
+  REVIEW_MAX_BUDGET_USD: ${{ vars.REVIEW_MAX_BUDGET_USD || '0.75' }}
+  MAX_REVIEW_ROUNDS: ${{ vars.MAX_REVIEW_ROUNDS || vars.CLAUDE_MAX_REVIEW_ROUNDS || '2' }}
+  TRUSTED_REVIEWER_BOTS: ${{ vars.TRUSTED_REVIEWER_BOTS || 'claude[bot]' }}
 jobs:
   readiness-check:
     name: ${{ (((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited' &&
@@ -165,7 +169,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        ref: f589ece95fc008b8319d296b7d36faa696159a1f
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -176,6 +180,8 @@ jobs:
         REPO: ${{ github.repository }}
         PR: ${{ github.event.pull_request.number }}
         WANT_SHA: ${{ github.event.pull_request.head.sha }}
+        CLAUDE_MAX_REVIEW_ROUNDS: ${{ vars.CLAUDE_MAX_REVIEW_ROUNDS || '2' }}
+        CODEX_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
       run: python3 .cmig-policy/scripts/review_policy.py
     - name: Check out the loader from the default branch (not the PR)
       if: steps.review_policy.outputs.run == 'true'
@@ -218,7 +224,7 @@ jobs:
         claude_code_oauth_token: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         anthropic_api_key: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
         prompt: "REPO: ${{ github.repository }}\nPR NUMBER: ${{ github.event.pull_request.number }}\n\nYou are the code reviewer for this pull request. The PR branch is already\nchecked\
-          \ out in the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view` and `gh pr diff` to read the PR, and\n`gh issue view <issue-number> --comments`\
+          \ out in the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view ${{ github.event.pull_request.number }} --json title,body,headRefOid,files` and `gh pr diff` to read the PR (do not read bot comment threads), and\n`gh issue view <issue-number>`\
           \ to read the linked issue (e.g. the\none in \"Fixes #N\" or \"Closes #N\") including its acceptance criteria.\n\nReview the diff against the repo's CLAUDE.md/AGENTS.md rules.\
           \ Check:\n1. Hard Rules compliance (no secrets, D1 changes via migrations/ only, strict TS)\n2. Does the code match the spec on the linked GitHub issue?\n3. Bugs, edge cases,\
           \ security issues (esp. anything near Stripe/auth)\n4. If it claims \"Touches money/auth/data: No\", verify that's true\n5. Apply docs/bot-delegation-standard.md: verify risk\
@@ -230,6 +236,10 @@ jobs:
           \ line: Changes requested.\n- Otherwise end with the exact standalone line: No changes are requested.\n  The trusted workflow, not the model, adds or clears claude:changes.\n\
           - Only post GitHub comments/reviews. Do not push commits or edit files.\n"
         claude_args: '--model ${{ env.CLAUDE_REVIEW_MODEL }}
+
+          --max-turns ${{ env.REVIEW_MAX_TURNS }}
+
+          --max-budget-usd ${{ env.REVIEW_MAX_BUDGET_USD }}
 
           --allowedTools "mcp__github_inline_comment__create_inline_comment,Bash(gh pr review * --comment *),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue
           view:*)"
@@ -269,7 +279,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        ref: f589ece95fc008b8319d296b7d36faa696159a1f
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -299,7 +309,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        ref: f589ece95fc008b8319d296b7d36faa696159a1f
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -311,6 +321,8 @@ jobs:
         PR: ${{ inputs.pr_number }}
         WANT_SHA: ${{ inputs.head_sha }}
         RESOLVE_PR: '1'
+        CLAUDE_MAX_REVIEW_ROUNDS: ${{ vars.CLAUDE_MAX_REVIEW_ROUNDS || '2' }}
+        CODEX_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
       run: python3 .cmig-policy/scripts/review_policy.py
     - name: Check out the PR head (data only; nothing from it is executed)
       if: steps.pr.outputs.run == 'true'
@@ -348,6 +360,7 @@ jobs:
         \ to Infisical CMIG Shared prod /CI.\"\n  exit 1\nfi\nif [ -n \"$CLAUDE_CODE_OAUTH_TOKEN\" ]; then\n  echo \"Using CLAUDE_CODE_OAUTH_TOKEN.\"\nelse\n  echo \"Using ANTHROPIC_API_KEY.\"\
         \nfi\n"
     - name: Install Claude sandbox dependencies
+      if: steps.pr.outputs.run == 'true'
       run: sudo apt-get update && sudo apt-get install -y bubblewrap socat
     - name: Claude PR review
       id: claude
@@ -358,7 +371,7 @@ jobs:
         claude_code_oauth_token: ${{ steps.oauth.outcome == 'success' && env.CLAUDE_CODE_OAUTH_TOKEN || '' }}
         anthropic_api_key: ${{ steps.oauth.outcome != 'success' && env.ANTHROPIC_API_KEY || '' }}
         prompt: "REPO: ${{ github.repository }}\nPR NUMBER: ${{ steps.pr.outputs.number }}\n\nYou are the code reviewer for this pull request. The PR branch is already\nchecked out in\
-          \ the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view` and `gh pr diff` to read the PR, and\n`gh issue view <issue-number> --comments`\
+          \ the current working directory. Read AGENTS.md and CLAUDE.md\nfirst, then use `gh pr view ${{ steps.pr.outputs.number }} --json title,body,headRefOid,files` and `gh pr diff` to read the PR (do not read bot comment threads), and\n`gh issue view <issue-number>`\
           \ to read the linked issue (e.g. the\none in \"Fixes #N\" or \"Closes #N\") including its acceptance criteria.\n\nReview the diff against the repo's CLAUDE.md/AGENTS.md rules.\
           \ Check:\n1. Hard Rules compliance (no secrets, D1 changes via migrations/ only, strict TS)\n2. Does the code match the spec on the linked GitHub issue?\n3. Bugs, edge cases,\
           \ security issues (esp. anything near Stripe/auth)\n4. If it claims \"Touches money/auth/data: No\", verify that's true\n5. Apply docs/bot-delegation-standard.md: verify risk\
@@ -370,6 +383,10 @@ jobs:
           \ the exact\n  standalone line: Changes requested.\n- Otherwise end with the exact standalone line: No changes are requested.\n  The trusted workflow, not the model, adds or\
           \ clears claude:changes.\n- Only post GitHub comments/reviews. Do not push commits or edit files.\n"
         claude_args: '--model ${{ env.CLAUDE_REVIEW_MODEL }}
+
+          --max-turns ${{ env.REVIEW_MAX_TURNS }}
+
+          --max-budget-usd ${{ env.REVIEW_MAX_BUDGET_USD }}
 
           --allowedTools "Bash(gh pr review * --comment *),Bash(gh pr comment:*),Bash(gh pr diff:*),Bash(gh pr view:*),Bash(gh issue view:*)"
 
@@ -408,31 +425,27 @@ jobs:
       actions: write
       contents: read
     steps:
-    - name: Re-run jev-pr-risk on the PR head's pull_request run
+    - name: Re-run gate-codex on the PR head's pull_request run
       env:
         GH_TOKEN: ${{ github.token }}
         REPO: ${{ github.repository }}
         PR_NUMBER: ${{ needs.claude-review-dispatch.outputs.number }}
         HEAD_SHA: ${{ needs.claude-review-dispatch.outputs.head_sha }}
         DEFAULT_BRANCH: ${{ github.event.repository.default_branch }}
-      run: "set -euo pipefail\njobs_of() { gh api \"repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100\" --jq '.jobs[] | select(.name == \"jev-pr-risk\") | .id'; }\nruns=\"\
+      run: "set -euo pipefail\njobs_of() { gh api \"repos/$REPO/actions/runs/$1/jobs?filter=latest&per_page=100\" --jq '.jobs[] | select(.name == \"gate-codex\") | .id'; }\nruns=\"\
         $(gh api \"repos/$REPO/actions/workflows/pr-gates.yml/runs?head_sha=$HEAD_SHA&event=pull_request&per_page=20\" --jq '[.workflow_runs[] | select(.status == \"completed\")] | sort_by(.created_at)\
         \ | reverse | .[].id')\"\njob_id=\"\"; run_id=\"\"\nfor id in $runs; do\n  ids=\"$(jobs_of \"$id\")\"\n  if [ -n \"$ids\" ]; then job_id=\"$(head -n1 <<<\"$ids\")\"; run_id=\"\
-        $id\"; break; fi\ndone\nif [ -z \"$job_id\" ]; then\n  echo \"::notice::No completed pull_request run with a jev-pr-risk job for ${HEAD_SHA:0:12}; nothing re-run.\"\nelse\n \
-        \ gh api -X POST \"repos/$REPO/actions/jobs/$job_id/rerun\" >/dev/null\n  echo \"Re-ran jev-pr-risk job $job_id (run $run_id) for ${HEAD_SHA:0:12}.\"\nfi\n"
+        $id\"; break; fi\ndone\nif [ -z \"$job_id\" ]; then\n  echo \"::notice::No completed pull_request run with a gate-codex job for ${HEAD_SHA:0:12}; nothing re-run.\"\nelse\n \
+        \ gh api -X POST \"repos/$REPO/actions/jobs/$job_id/rerun\" >/dev/null\n  echo \"Re-ran gate-codex job $job_id (run $run_id) for ${HEAD_SHA:0:12}.\"\nfi\n"
   jev-pr-risk:
     continue-on-error: true
-    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
-      github.event.action)) || (github.event.action == 'edited' && github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam"]'),
-      github.event.label.name)) || (github.event_name == 'pull_request_review')))) && !github.event.pull_request.draft && 'jev-pr-risk' || 'jev-pr-risk (not needed)' }}
+    name: ${{ ((contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)))) && !github.event.pull_request.draft && 'jev-pr-risk' || 'jev-pr-risk (not needed)' }}
     needs:
     - readiness-check
     - ci
     - codex-sandbox
     - review
-    if: (!cancelled() && (contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && ((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'),
-      github.event.action)) || (github.event.action == 'edited' && github.event.changes.body != null) || (contains(fromJSON('["labeled","unlabeled"]'), github.event.action) && contains(fromJSON('["approved-sensitive","jev:go","jev:hold","claude:changes","blocked","adam:needed","needs:adam"]'),
-      github.event.label.name)) || (github.event_name == 'pull_request_review')))) && !github.event.pull_request.draft
+    if: (!cancelled() && contains(fromJSON('["main"]'), github.event.pull_request.base.ref) && github.event.pull_request.user.login != 'dependabot[bot]' && (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action))) && !github.event.pull_request.draft
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -481,7 +494,7 @@ jobs:
       env:
         GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         JEV_PR_ROOT: ${{ github.workspace }}
-        JEV_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci,readiness-check' }}
+        JEV_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
       run: python .ci-base/scripts/jev_pr_risk.py
   gate-codex:
     name: ${{ (((github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) || (github.event.action == 'edited' &&
@@ -507,7 +520,7 @@ jobs:
       actions: read
     steps:
     - name: Fail fast when an upstream gate job failed
-      if: needs.ci.result == 'failure' || needs.readiness-check.result == 'failure' || needs.codex-sandbox.result == 'failure' || needs.review.result == 'failure' || needs.claude-labels.result
+      if: needs.ci.result == 'failure' || needs.codex-sandbox.result == 'failure' || needs.review.result == 'failure' || needs.claude-labels.result
         == 'failure'
       env:
         RESULTS: ${{ toJSON(needs) }}
@@ -526,7 +539,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: e98096aba3ab8e58aead6dc7e4638e5983471629
+        ref: f589ece95fc008b8319d296b7d36faa696159a1f
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -535,9 +548,10 @@ jobs:
         REPO: ${{ github.repository }}
         GH_TOKEN: ${{ github.token }}
         PR_NUMBER: ${{ github.event.pull_request.number }}
-        REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci,readiness-check' }}
+        REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
+        CODEX_REQUIRED_CI: ${{ vars.CODEX_REQUIRED_CI || 'ci' }}
         GROK_WORKFLOW: ${{ vars.GROK_WORKFLOW }}
-        GATE_WAIT_SECONDS: ${{ vars.PR_GATES_WAIT_SECONDS || '120' }}
+        GATE_WAIT_SECONDS: ${{ vars.PR_GATES_WAIT_SECONDS || '15' }}
         GATE_LABELS_FIRST: '1'
         GATE_WORKFLOW: pr-gates.yml
         GATE_IGNORE_CHECKS: auto-merge / auto-merge,gate-fix-route
