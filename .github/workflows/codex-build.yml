@@ -35,7 +35,7 @@ jobs:
       group: codex-build-issue-${{ needs.select.outputs.issue }}
       cancel-in-progress: false
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 20
     permissions:
       contents: read
       pull-requests: read
@@ -187,7 +187,7 @@ jobs:
   fix:
     if: github.event_name == 'workflow_dispatch' && inputs.fix_pr != ''
     runs-on: ubuntu-latest
-    timeout-minutes: 45
+    timeout-minutes: 15
     concurrency:
       group: codex-fix-${{ inputs.fix_pr }}
       cancel-in-progress: false

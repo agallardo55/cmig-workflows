@@ -262,5 +262,83 @@ class AdapterTests(unittest.TestCase):
             self.assertEqual(dispatch.call_count, 1)
 
 
+class OvernightCapsAndFastPathTests(unittest.TestCase):
+    def test_round_cap_stops_after_two_distinct_blocked_heads(self):
+        head1 = '1' * 40
+        head2 = '2' * 40
+        head3 = '3' * 40
+        reviews = [
+            review('COMMENTED', 'Changes requested.', seq=1, head=head1),
+            review('COMMENTED', 'Changes requested.', seq=2, head=head2),
+        ]
+        with tempfile.TemporaryDirectory() as tmp, \
+             patch.dict('os.environ', {'PR': '7', 'WANT_SHA': head3, 'RESOLVE_PR': '0',
+                                       'CLAUDE_MAX_REVIEW_ROUNDS': '2',
+                                       'GITHUB_OUTPUT': str(Path(tmp) / 'out')}), \
+             patch('review_policy.snapshot', return_value=({'head': {'sha': head3}}, reviews, [])):
+            review_policy.main()
+            out = (Path(tmp) / 'out').read_text()
+            self.assertIn('run=false\n', out)
+            self.assertIn('round_cap_reached=true\n', out)
+
+    def test_dependency_fast_path_respects_codex_required_ci_env(self):
+        pr = {'head': {'sha': HEAD, 'ref': 'dependabot/npm_and_yarn/x-1.2.3'},
+              'user': {'login': 'dependabot[bot]'}, 'changed_files': 2, 'commits': 1}
+        files = [{'filename': 'package.json'}, {'filename': 'package-lock.json'}]
+        commits = [{'author': {'login': 'dependabot[bot]'}, 'committer': {'login': 'web-flow'},
+                    'commit': {'verification': {'verified': True},
+                               'message': 'update-type: version-update:semver-patch'}}]
+        checks = [{'id': 1, 'name': 'build', 'head_sha': HEAD, 'app': {'slug': 'github-actions'},
+                   'status': 'completed', 'conclusion': 'success'}]
+        with patch.dict('os.environ', {'CODEX_REQUIRED_CI': 'build'}):
+            self.assertTrue(dependency_fast_path(pr, files, commits, checks))
+        with patch.dict('os.environ', {'CODEX_REQUIRED_CI': 'build,lint'}):
+            self.assertFalse(dependency_fast_path(pr, files, commits, checks))
+
+    def test_zero_risk_fast_path_allows_docs_tests_archive_and_blocks_sensitive(self):
+        pr = {'head': {'sha': HEAD}, 'draft': False, 'changed_files': 2}
+        checks = [{'id': 1, 'name': 'ci', 'head_sha': HEAD, 'app': {'slug': 'github-actions'},
+                   'status': 'completed', 'conclusion': 'success'}]
+        safe = [{'filename': 'docs/guide.md'}, {'filename': 'tests/test_app.py'}]
+        self.assertTrue(run_policy.zero_risk_fast_path(pr, safe, checks))
+        archive = [{'filename': '_archive/old.js'}, {'filename': 'README.md'}]
+        self.assertTrue(run_policy.zero_risk_fast_path(pr, archive, checks))
+        for bad in (
+            [{'filename': 'INVARIANTS.md'}, {'filename': 'README.md'}],
+            [{'filename': 'AGENTS.md'}, {'filename': 'README.md'}],
+            [{'filename': '.github/workflows/ci.yml'}, {'filename': 'README.md'}],
+            [{'filename': 'docs/legal/terms.md'}, {'filename': 'README.md'}],
+            [{'filename': 'docs/pricing.md'}, {'filename': 'README.md'}],
+            [{'filename': 'src/app.ts'}, {'filename': 'tests/app.test.ts'}],
+            [{'filename': 'tests/schema.sql'}, {'filename': 'README.md'}],
+        ):
+            self.assertFalse(run_policy.zero_risk_fast_path(pr, bad, checks), bad)
+
+    def test_workflows_enforce_turn_budget_timeout_and_lean_gate_defaults(self):
+        pr_gates = load(ROOT / '.github/workflows/pr-gates.yml')
+        for job_name in ('review', 'claude-review-dispatch'):
+            steps = pr_gates['jobs'][job_name]['steps']
+            claude = next(s for s in steps if s.get('id') == 'claude')
+            args = claude['with']['claude_args']
+            self.assertIn('--max-turns 8', args)
+            self.assertIn('--max-budget-usd 0.75', args)
+            self.assertIn('do not read bot comment threads', claude['with']['prompt'])
+        gate_steps = pr_gates['jobs']['gate-codex']['steps']
+        self.assertNotIn("needs.readiness-check.result == 'failure'", gate_steps[0]['if'])
+        self.assertEqual(gate_steps[-1]['env']['GATE_WAIT_SECONDS'], "${{ vars.PR_GATES_WAIT_SECONDS || '15' }}")
+        self.assertEqual(gate_steps[-1]['env']['REQUIRED_CI'], "${{ vars.CODEX_REQUIRED_CI || 'ci' }}")
+        self.assertIn("dependabot[bot]", pr_gates['jobs']['jev-pr-risk']['if'])
+
+        self_review = load(ROOT / '.github/workflows/self-review.yml')
+        sr_claude = next(s for s in self_review['jobs']['claude-review']['steps']
+                         if 'claude-code-action' in s.get('uses', ''))
+        self.assertIn('--max-turns 8', sr_claude['with']['claude_args'])
+        self.assertIn('--max-budget-usd 0.75', sr_claude['with']['claude_args'])
+
+        codex_build = load(ROOT / '.github/workflows/codex-build.yml')
+        self.assertEqual(codex_build['jobs']['build']['timeout-minutes'], 20)
+        self.assertEqual(codex_build['jobs']['fix']['timeout-minutes'], 15)
+
+
 if __name__ == '__main__':
     unittest.main()
