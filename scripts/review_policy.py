@@ -48,6 +48,30 @@ def verdict(reviews, comments, head):
     return max(rows, key=lambda row: (row[0], rank[row[2]]))[2] if rows else 'unknown'
 
 
+def blocked_heads(reviews, comments):
+    """Distinct commit SHAs whose final trusted Claude verdict is blocked."""
+    heads = set()
+    for item in reviews + comments:
+        if not trusted(item):
+            continue
+        if item.get('commit_id'):
+            heads.add(item['commit_id'])
+        else:
+            markers = re.findall(r'^Reviewed commit: ([a-f0-9]{40})\s*$', item.get('body') or '', re.M)
+            if len(markers) == 1:
+                heads.add(markers[0])
+    return {h for h in heads if verdict(reviews, comments, h) == 'blocked'}
+
+
+def max_review_rounds():
+    raw = os.environ.get('CLAUDE_MAX_REVIEW_ROUNDS', '2').strip()
+    try:
+        val = int(raw)
+    except ValueError:
+        return 2
+    return max(1, min(3, val))
+
+
 def read(path):
     return json.loads(subprocess.check_output(
         ['gh', 'api', '--paginate', '--slurp', path], text=True, timeout=60))
@@ -85,16 +109,28 @@ def main():
             or (pr.get('head', {}).get('repo') or {}).get('full_name') != os.environ['REPO']):
         raise ValueError('Dispatch requires a non-draft same-repository PR to main')
     # Only a final clean verdict dedups. Blocked, dismissed or ambiguous evidence
-    # must allow an explicitly dispatched re-review on the unchanged head.
-    reviewed = verdict(reviews, comments, head) == 'clean'
+    # must allow an explicitly dispatched re-review on the unchanged head, up to
+    # CLAUDE_MAX_REVIEW_ROUNDS distinct blocked heads.
+    current_verdict = verdict(reviews, comments, head)
+    reviewed = current_verdict == 'clean'
+    cap_reached = False
+    fast_path = False
     if not reviewed:
-        from run_policy import dependency_clearance
-        reviewed = dependency_clearance(os.environ['PR'], head)
+        prior_blocked = blocked_heads(reviews, comments)
+        if len(prior_blocked) >= max_review_rounds():
+            cap_reached = True
+        else:
+            from run_policy import dependency_clearance, zero_risk_clearance
+            fast_path = dependency_clearance(os.environ['PR'], head) or zero_risk_clearance(os.environ['PR'], head)
+            reviewed = fast_path
+    should_run = (not reviewed) and (not cap_reached)
     with open(os.environ['GITHUB_OUTPUT'], 'a') as out:
-        out.write(f"run={'false' if reviewed else 'true'}\n")
+        out.write(f"run={'true' if should_run else 'false'}\n")
         out.write(f"head_sha={head}\n")
         out.write(f"number={int(os.environ['PR'])}\n")
-        out.write(f"verdict={verdict(reviews, comments, head)}\n")
+        out.write(f"verdict={current_verdict}\n")
+        out.write(f"round_cap_reached={'true' if cap_reached else 'false'}\n")
+        out.write(f"fast_path={'true' if fast_path else 'false'}\n")
 
 
 if __name__ == '__main__':
