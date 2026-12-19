@@ -6,9 +6,15 @@ import subprocess
 from datetime import datetime
 
 
+def trusted_reviewer_logins():
+    raw = os.environ.get('TRUSTED_REVIEWER_BOTS', 'claude[bot]')
+    logins = {s.strip() for s in raw.split(',') if s.strip()}
+    return logins or {'claude[bot]'}
+
+
 def trusted(item):
     user = item.get('user') or {}
-    return user.get('login') == 'claude[bot]' and user.get('type') == 'Bot'
+    return user.get('login') in trusted_reviewer_logins() and user.get('type') == 'Bot'
 
 
 def events(reviews, comments, head):
@@ -49,7 +55,7 @@ def verdict(reviews, comments, head):
 
 
 def blocked_heads(reviews, comments):
-    """Distinct commit SHAs whose final trusted Claude verdict is blocked."""
+    """Distinct commit SHAs whose final trusted verdict is blocked."""
     heads = set()
     for item in reviews + comments:
         if not trusted(item):
@@ -64,7 +70,7 @@ def blocked_heads(reviews, comments):
 
 
 def max_review_rounds():
-    raw = os.environ.get('CLAUDE_MAX_REVIEW_ROUNDS', '2').strip()
+    raw = (os.environ.get('MAX_REVIEW_ROUNDS') or os.environ.get('CLAUDE_MAX_REVIEW_ROUNDS') or '2').strip()
     try:
         val = int(raw)
     except ValueError:
