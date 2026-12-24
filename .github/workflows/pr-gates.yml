@@ -278,9 +278,15 @@ jobs:
             token = os.environ['GH_TOKEN']
             cred = base64.b64encode(f'x-access-token:{token}'.encode()).decode()
             header = f'AUTHORIZATION: basic {cred}'
-            subprocess.check_output(
-                ['git', '-c', f'http.extraheader={header}', *args],
-                timeout=60)
+            env = {**os.environ,
+                   'GIT_CONFIG_COUNT': '1',
+                   'GIT_CONFIG_KEY_0': 'http.extraheader',
+                   'GIT_CONFIG_VALUE_0': header}
+            try:
+                subprocess.check_output(['git', *args], env=env, timeout=60,
+                                        stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError:
+                raise SystemExit('Authenticated git fetch failed')
 
         base, head, number = (os.environ[k] for k in ('BASE_SHA', 'HEAD_SHA', 'PR_NUMBER'))
         authenticated_fetch('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
@@ -561,9 +567,15 @@ jobs:
             token = os.environ['GH_TOKEN']
             cred = base64.b64encode(f'x-access-token:{token}'.encode()).decode()
             header = f'AUTHORIZATION: basic {cred}'
-            subprocess.check_output(
-                ['git', '-c', f'http.extraheader={header}', *args],
-                timeout=60)
+            env = {**os.environ,
+                   'GIT_CONFIG_COUNT': '1',
+                   'GIT_CONFIG_KEY_0': 'http.extraheader',
+                   'GIT_CONFIG_VALUE_0': header}
+            try:
+                subprocess.check_output(['git', *args], env=env, timeout=60,
+                                        stderr=subprocess.PIPE)
+            except subprocess.CalledProcessError:
+                raise SystemExit('Authenticated git fetch failed')
 
         base, head, number = (os.environ[k] for k in ('BASE_SHA', 'HEAD_SHA', 'PR_NUMBER'))
         authenticated_fetch('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
