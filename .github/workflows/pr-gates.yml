@@ -263,8 +263,10 @@ jobs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         BASE_SHA: ${{ github.event.pull_request.base.sha }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         python3 - <<'PY'
+        import base64
         import os
         import pathlib
         import subprocess
@@ -272,8 +274,16 @@ jobs:
         def git(*args):
             return subprocess.check_output(['git', *args], timeout=60)
 
+        def authenticated_fetch(*args):
+            token = os.environ['GH_TOKEN']
+            cred = base64.b64encode(f'x-access-token:{token}'.encode()).decode()
+            header = f'AUTHORIZATION: basic {cred}'
+            subprocess.check_output(
+                ['git', '-c', f'http.extraheader={header}', *args],
+                timeout=60)
+
         base, head, number = (os.environ[k] for k in ('BASE_SHA', 'HEAD_SHA', 'PR_NUMBER'))
-        git('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
+        authenticated_fetch('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
         if git('rev-parse', 'FETCH_HEAD').decode().strip() != head:
             raise SystemExit('PR head moved before diff capture')
         git('cat-file', '-e', f'{base}^{{commit}}')
@@ -536,8 +546,10 @@ jobs:
         PR_NUMBER: ${{ steps.pr.outputs.number }}
         BASE_SHA: ${{ steps.author.outputs.base_sha }}
         HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
+        GH_TOKEN: ${{ github.token }}
       run: |
         python3 - <<'PY'
+        import base64
         import os
         import pathlib
         import subprocess
@@ -545,8 +557,16 @@ jobs:
         def git(*args):
             return subprocess.check_output(['git', *args], timeout=60)
 
+        def authenticated_fetch(*args):
+            token = os.environ['GH_TOKEN']
+            cred = base64.b64encode(f'x-access-token:{token}'.encode()).decode()
+            header = f'AUTHORIZATION: basic {cred}'
+            subprocess.check_output(
+                ['git', '-c', f'http.extraheader={header}', *args],
+                timeout=60)
+
         base, head, number = (os.environ[k] for k in ('BASE_SHA', 'HEAD_SHA', 'PR_NUMBER'))
-        git('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
+        authenticated_fetch('fetch', '--no-tags', 'origin', f'refs/pull/{number}/head')
         if git('rev-parse', 'FETCH_HEAD').decode().strip() != head:
             raise SystemExit('PR head moved before diff capture')
         git('cat-file', '-e', f'{base}^{{commit}}')
