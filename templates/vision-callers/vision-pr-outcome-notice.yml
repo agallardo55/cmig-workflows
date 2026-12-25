@@ -1,0 +1,14 @@
+name: PR outcome notice
+run-name: "PR outcome notice ${{ github.event.pull_request.number && format('PR #{0}', github.event.pull_request.number) || github.event.workflow_run.head_sha }}"
+on:
+  pull_request_target: {types: [closed]}
+  workflow_run: {workflows: ["pr-gates", "auto-merge"], types: [completed]}
+permissions: {contents: read, pull-requests: read, actions: read}
+concurrency:
+  group: pr-outcome-notice-${{ github.event.pull_request.number || github.event.workflow_run.head_sha || github.run_id }}
+  cancel-in-progress: false
+jobs:
+  notify:
+    if: ${{ vars.PR_OUTCOME_NOTICES_ENABLED == 'true' }}
+    uses: agallardo55/cmig-workflows/.github/workflows/vision-pr-outcome-notice.yml@v1.2.0
+    secrets: inherit
