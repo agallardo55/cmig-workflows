@@ -2,9 +2,8 @@ name: Draft PR milestone notice
 on:
   pull_request_target:
     types: [opened]
-permissions: {}
+permissions: {id-token: write}
 jobs:
   notify:
     if: ${{ vars.DRAFT_PR_NOTICES_ENABLED == 'true' && github.event.pull_request.draft == true }}
-    uses: agallardo55/cmig-workflows/.github/workflows/vision-draft-pr-notice.yml@v1.2.0
-    secrets: inherit
+    uses: agallardo55/cmig-workflows/.github/workflows/vision-draft-pr-notice.yml@v1.3.0

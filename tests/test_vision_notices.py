@@ -73,8 +73,9 @@ class VisionReusableContractsTest(unittest.TestCase):
             self.assertNotIn("agallardo55/agentic-cms", text, name)
             self.assertNotIn("contents: write", text, name)
             self.assertNotIn("pull-requests: write", text, name)
-            for secret in doc["on"]["workflow_call"]["secrets"].values():
-                self.assertEqual(secret, {"required": False}, name)
+            self.assertIn("Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d", text, name)
+            self.assertIn("id-token: write", text, name)
+            self.assertNotIn("secrets", doc["on"]["workflow_call"], name)
 
     def test_vision_caller_templates_are_short_kill_switched_and_version_pinned(self) -> None:
         for name in (
@@ -89,9 +90,9 @@ class VisionReusableContractsTest(unittest.TestCase):
             (job,) = doc["jobs"].values()
             self.assertEqual(
                 job["uses"],
-                f"agallardo55/cmig-workflows/.github/workflows/{name}@v1.2.0",
+                f"agallardo55/cmig-workflows/.github/workflows/{name}@v1.3.0",
             )
-            self.assertEqual(job["secrets"], "inherit")
+            self.assertEqual(doc["permissions"].get("id-token"), "write", name)
             self.assertIn("vars.", job["if"])
 
 

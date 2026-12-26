@@ -5,11 +5,10 @@ on:
     inputs:
       pr_stall_minutes: {type: string, required: false, default: "30"}
       issue_stall_minutes: {type: string, required: false, default: "45"}
-permissions: {contents: read, pull-requests: read, issues: read, actions: read}
+permissions: {contents: read, pull-requests: read, issues: read, actions: read, id-token: write}
 concurrency: {group: pr-watchdog-notice, cancel-in-progress: false}
 jobs:
   watchdog:
     if: ${{ vars.PR_WATCHDOG_NOTICES_ENABLED == 'true' }}
-    uses: agallardo55/cmig-workflows/.github/workflows/vision-pr-watchdog-notice.yml@v1.2.0
+    uses: agallardo55/cmig-workflows/.github/workflows/vision-pr-watchdog-notice.yml@v1.3.0
     with: {pr_stall_minutes: "${{ inputs.pr_stall_minutes || '30' }}", issue_stall_minutes: "${{ inputs.issue_stall_minutes || '45' }}"}
-    secrets: inherit
