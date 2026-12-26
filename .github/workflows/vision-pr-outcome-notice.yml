@@ -7,11 +7,6 @@ name: vision-pr-outcome-notice
 on:
   workflow_call:
     inputs:
-      environment:
-        description: "Caller GitHub Environment holding GROK_WEBHOOK_* secrets"
-        required: false
-        default: "draft-pr-notices"
-        type: string
       base_branch:
         description: "Target default branch for outcome notices"
         required: false
@@ -27,13 +22,31 @@ on:
         required: false
         default: "api2.cursor.sh"
         type: string
-    secrets:
-      GROK_WEBHOOK_URL:
+      infisical_identity_id:
+        description: "Infisical OIDC machine identity ID"
         required: false
-      GROK_WEBHOOK_URL_SHA256:
+        default: "baa161ba-3b63-45e0-ab68-a658b83a88fb"
+        type: string
+      infisical_project_slug:
+        description: "Infisical project slug"
         required: false
-      GROK_WEBHOOK_BEARER_KEY:
+        default: "cmig-shared-g-fc-f"
+        type: string
+      infisical_domain:
+        description: "Infisical URL"
         required: false
+        default: "https://app.infisical.com"
+        type: string
+      infisical_env_slug:
+        description: "Infisical environment slug"
+        required: false
+        default: "prod"
+        type: string
+      infisical_secret_path:
+        description: "Infisical folder path"
+        required: false
+        default: "/CI"
+        type: string
 
 permissions: {}
 
@@ -54,11 +67,11 @@ jobs:
        github.event.workflow_run.head_repository.full_name == github.repository)
     runs-on: ubuntu-latest
     timeout-minutes: 2
-    environment: ${{ inputs.environment }}
     permissions:
       contents: read
       pull-requests: read
       actions: read
+      id-token: write
 
     steps:
       - name: Classify PR outcome and check dedupe
@@ -1081,15 +1094,66 @@ jobs:
           PY
           python3 -B "$RUNNER_TEMP/pr_outcome_notifier.py" classify
 
+      - name: Fetch GROK_WEBHOOK_URL (Infisical OIDC)
+        if: steps.classify.outputs.send == 'true'
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: ${{ inputs.infisical_env_slug }}
+          secret-path: ${{ inputs.infisical_secret_path }}
+          secret-name: GROK_WEBHOOK_URL
+          domain: ${{ inputs.infisical_domain }}
+          export-type: env
+
+      - name: Fetch GROK_WEBHOOK_URL_SHA256 (Infisical OIDC)
+        if: steps.classify.outputs.send == 'true'
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: ${{ inputs.infisical_env_slug }}
+          secret-path: ${{ inputs.infisical_secret_path }}
+          secret-name: GROK_WEBHOOK_URL_SHA256
+          domain: ${{ inputs.infisical_domain }}
+          export-type: env
+
+      - name: Fetch GROK_WEBHOOK_BEARER_KEY (Infisical OIDC)
+        if: steps.classify.outputs.send == 'true'
+        uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+        with:
+          method: oidc
+          identity-id: ${{ inputs.infisical_identity_id }}
+          project-slug: ${{ inputs.infisical_project_slug }}
+          env-slug: ${{ inputs.infisical_env_slug }}
+          secret-path: ${{ inputs.infisical_secret_path }}
+          secret-name: GROK_WEBHOOK_BEARER_KEY
+          domain: ${{ inputs.infisical_domain }}
+          export-type: env
+
+      - name: Trim, mask, and verify Vision webhook secrets
+        if: steps.classify.outputs.send == 'true'
+        shell: bash
+        run: |
+          set -euo pipefail
+          for name in GROK_WEBHOOK_URL GROK_WEBHOOK_URL_SHA256 GROK_WEBHOOK_BEARER_KEY; do
+            val="$(printf '%s' "${!name-}" | tr -d '[:space:]')"
+            if [ -z "$val" ]; then
+              echo "::error::Missing or blank $name in Infisical."
+              exit 1
+            fi
+            echo "::add-mask::$val"
+            echo "$name=$val" >> "$GITHUB_ENV"
+          done
+
       - name: Send pr_merged notice
         if: steps.classify.outputs.send == 'true' && steps.classify.outputs.outcome == 'pr_merged'
         shell: bash
         env:
           TARGET_REPO: ${{ github.repository }}
           PINNED_EXACT_HOSTNAME: ${{ inputs.pinned_host }}
-          GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
-          GROK_WEBHOOK_URL_SHA256: ${{ secrets.GROK_WEBHOOK_URL_SHA256 }}
-          GROK_WEBHOOK_BEARER_KEY: ${{ secrets.GROK_WEBHOOK_BEARER_KEY }}
         run: python3 -B "$RUNNER_TEMP/pr_outcome_notifier.py" send
 
       - name: Send needs_owner_gate notice
@@ -1098,9 +1162,6 @@ jobs:
         env:
           TARGET_REPO: ${{ github.repository }}
           PINNED_EXACT_HOSTNAME: ${{ inputs.pinned_host }}
-          GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
-          GROK_WEBHOOK_URL_SHA256: ${{ secrets.GROK_WEBHOOK_URL_SHA256 }}
-          GROK_WEBHOOK_BEARER_KEY: ${{ secrets.GROK_WEBHOOK_BEARER_KEY }}
         run: python3 -B "$RUNNER_TEMP/pr_outcome_notifier.py" send
 
       - name: Send ci_failed notice
@@ -1109,7 +1170,4 @@ jobs:
         env:
           TARGET_REPO: ${{ github.repository }}
           PINNED_EXACT_HOSTNAME: ${{ inputs.pinned_host }}
-          GROK_WEBHOOK_URL: ${{ secrets.GROK_WEBHOOK_URL }}
-          GROK_WEBHOOK_URL_SHA256: ${{ secrets.GROK_WEBHOOK_URL_SHA256 }}
-          GROK_WEBHOOK_BEARER_KEY: ${{ secrets.GROK_WEBHOOK_BEARER_KEY }}
         run: python3 -B "$RUNNER_TEMP/pr_outcome_notifier.py" send
