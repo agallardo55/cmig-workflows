@@ -1,0 +1,11 @@
+name: db-migrations-d1
+on:
+  pull_request:
+    paths: ['migrations/**', 'wrangler.*']
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  migrations:
+    uses: agallardo55/cmig-workflows/.github/workflows/db-migrations-d1.yml@v1
+    with: {database_name: 'REPLACE_WITH_D1_DB_NAME'}
+    secrets: inherit

@@ -1,0 +1,151 @@
+name: db-migrations-supabase
+on:
+  workflow_call:
+    inputs:
+      migrations_dir:
+        description: Directory containing Supabase SQL migration files
+        type: string
+        default: supabase/migrations
+      rls_test_command:
+        description: Optional npm/shell command to run RLS tests against local Docker Postgres
+        type: string
+        default: ''
+      require_rollback:
+        description: Fail Stage 1 if a changed migration lacks a sibling .down.sql rollback file
+        type: boolean
+        default: false
+      strict_locks:
+        description: Fail Stage 1 on Postgres table-lock warnings (non-concurrent index, NOT NULL without default)
+        type: boolean
+        default: false
+      node_version:
+        description: Node.js version for optional RLS test command
+        type: string
+        default: '22'
+      supabase_cli_version:
+        description: Pinned Supabase CLI version
+        type: string
+        default: '2.121.0'
+      supabase_exclude:
+        description: Comma-separated Supabase services to exclude for fast Docker boot
+        type: string
+        default: studio,imgproxy,vector,edge-runtime,logflare,mailpit,realtime,storage-api,postgres-meta,supavisor
+    secrets: {}
+
+permissions:
+  contents: read
+
+jobs:
+  supabase-migrations:
+    name: db-migrations-supabase
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Load SHA-pinned shared policy
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+        with:
+          repository: agallardo55/cmig-workflows
+          ref: 9fd2216d92d525c40f5bca759f405a424c9e4885
+          path: .cmig-policy
+          persist-credentials: false
+          sparse-checkout: scripts
+
+      - name: Stage 1 — Static SQL safety, lock & RLS lint
+        env:
+          MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
+          REQUIRE_ROLLBACK: ${{ inputs.require_rollback }}
+          STRICT_LOCKS: ${{ inputs.strict_locks }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ -n "$BASE_SHA" ]; then
+            mapfile -t FILES < <(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- "$MIGRATIONS_DIR" | grep -E '\.sql$' || true)
+          else
+            mapfile -t FILES < <(find "$MIGRATIONS_DIR" -maxdepth 2 -type f -name '*.sql' | sort || true)
+          fi
+          if [ "${#FILES[@]}" -eq 0 ]; then
+            echo "No SQL migration files changed under $MIGRATIONS_DIR; linting skipped."
+            exit 0
+          fi
+          ARGS=(--engine supabase)
+          if [ "$REQUIRE_ROLLBACK" = "true" ]; then ARGS+=(--require-rollback); fi
+          if [ "$STRICT_LOCKS" = "true" ]; then ARGS+=(--strict-locks); fi
+          python3 .cmig-policy/scripts/sql_migration_lint.py "${ARGS[@]}" "${FILES[@]}"
+
+      - name: Setup Supabase CLI
+        uses: supabase/setup-cli@689adcfb80d947100a1eab127289b97d1fb07b13
+        with:
+          version: ${{ inputs.supabase_cli_version }}
+
+      - name: Stage 2 — Start trimmed Docker Supabase stack and replay all migrations
+        env:
+          SUPABASE_EXCLUDE: ${{ inputs.supabase_exclude }}
+        run: |
+          set -euo pipefail
+          supabase start -x "$SUPABASE_EXCLUDE" > /dev/null
+          supabase db reset --local
+
+      - name: Stage 2b — Prove rollback and re-apply for changed migrations with sibling .down.sql
+        env:
+          MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
+          BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+        run: |
+          set -euo pipefail
+          if [ -z "$BASE_SHA" ]; then
+            echo "Push/dispatch event: skipping PR-scoped rollback/re-apply check."
+            exit 0
+          fi
+          mapfile -t CHANGED < <(git diff --name-only --diff-filter=AM "$BASE_SHA" HEAD -- "$MIGRATIONS_DIR" | grep -E '\.sql$' || true)
+          if [ "${#CHANGED[@]}" -eq 0 ]; then
+            exit 0
+          fi
+          DB_URL="$(supabase status -o env | awk -F= '/^DB_URL=/{print $2}' | tr -d '"')"
+          if [ -z "$DB_URL" ]; then
+            echo "::error::Could not resolve local Supabase DB_URL for rollback proof."
+            exit 1
+          fi
+          for mig in "${CHANGED[@]}"; do
+            stem="$(basename "$mig" .sql)"
+            parent="$(dirname "$mig")"
+            down=""
+            for cand in "$(dirname "$parent")/rollbacks/${stem}.down.sql" "${parent}/rollbacks/${stem}.down.sql" "${parent}/${stem}.down.sql"; do
+              if [ -f "$cand" ]; then
+                down="$cand"
+                break
+              fi
+            done
+            if [ -n "$down" ]; then
+              echo "Testing rollback ($down) and forward re-apply ($mig)..."
+              psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$down"
+              psql "$DB_URL" -v ON_ERROR_STOP=1 -f "$mig"
+            else
+              echo "::notice::No sibling .down.sql found for $mig; rollback execution skipped."
+            fi
+          done
+
+      - name: Setup Node.js (for RLS tests)
+        if: inputs.rls_test_command != ''
+        uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
+        with:
+          node-version: ${{ inputs.node_version }}
+          cache: npm
+
+      - name: Stage 2c — Run RLS / DB integration tests
+        if: inputs.rls_test_command != ''
+        env:
+          RLS_TEST_COMMAND: ${{ inputs.rls_test_command }}
+        run: |
+          set -euo pipefail
+          npm ci --ignore-scripts
+          eval "$(supabase status -o env)"
+          bash -lc "$RLS_TEST_COMMAND"
+
+      - name: Stop local Supabase Docker stack
+        if: always()
+        run: supabase stop --no-backup || true
