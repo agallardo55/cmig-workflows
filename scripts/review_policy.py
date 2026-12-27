@@ -6,21 +6,37 @@ import subprocess
 from datetime import datetime
 
 
+FALLBACK_BOT = 'github-actions[bot]'
+FALLBACK_MARKER = re.compile(
+    r'<!--\s*cmig-fallback-review\s+provider=(?:anthropic-api|openai-codex|gemini)\s+head=([a-f0-9]{40})\s*-->'
+)
+
+
 def trusted_reviewer_logins():
     raw = os.environ.get('TRUSTED_REVIEWER_BOTS', 'claude[bot]')
     logins = {s.strip() for s in raw.split(',') if s.strip()}
     return logins or {'claude[bot]'}
 
 
-def trusted(item):
+def trusted(item, head=None):
     user = item.get('user') or {}
-    return user.get('login') in trusted_reviewer_logins() and user.get('type') == 'Bot'
+    if user.get('type') != 'Bot':
+        return False
+    login = user.get('login')
+    if login in trusted_reviewer_logins():
+        return True
+    if login == FALLBACK_BOT:
+        body = item.get('body') or ''
+        matches = FALLBACK_MARKER.findall(body)
+        if len(matches) == 1 and (head is None or matches[0] == head):
+            return True
+    return False
 
 
 def events(reviews, comments, head):
     result = []
     for item in reviews + comments:
-        if not trusted(item):
+        if not trusted(item, head):
             continue
         body = item.get('body') or ''
         markers = re.findall(r'^Reviewed commit: ([a-f0-9]{40})\s*$', body, re.M)
@@ -64,7 +80,7 @@ def blocked_heads(reviews, comments):
             heads.add(item['commit_id'])
         else:
             markers = re.findall(r'^Reviewed commit: ([a-f0-9]{40})\s*$', item.get('body') or '', re.M)
-            if len(markers) == 1:
+            if len(markers) == 1 and trusted(item, markers[0]):
                 heads.add(markers[0])
     return {h for h in heads if verdict(reviews, comments, h) == 'blocked'}
 

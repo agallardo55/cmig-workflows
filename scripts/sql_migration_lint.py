@@ -1,0 +1,164 @@
+#!/usr/bin/env python3
+"""Static SQL migration safety, Postgres lock, RLS, and rollback-file linter.
+
+Stdlib only, no network, no database required. Runs as Stage 1 before Docker
+Supabase (`supabase db reset --local`) or Cloudflare D1 (`wrangler d1 --local`).
+
+Usage:
+  python3 scripts/sql_migration_lint.py --engine supabase supabase/migrations/*.sql
+  python3 scripts/sql_migration_lint.py --engine d1 --require-rollback migrations/0044_foo.sql
+"""
+import argparse
+import json
+from pathlib import Path
+import re
+import sys
+
+DESTRUCTIVE_PATTERNS = [
+    ("drop_table_or_schema", re.compile(r"\bDROP\s+(?:TABLE|SCHEMA|DATABASE)\b", re.I),
+     "Destructive DROP TABLE/SCHEMA/DATABASE requires Adam approval (archive instead of dropping)."),
+    ("drop_column", re.compile(r"\bALTER\s+TABLE\b[^;]*\bDROP\s+COLUMN\b|\bDROP\s+COLUMN\b", re.I),
+     "Destructive DROP COLUMN requires Adam approval (use expand-and-contract)."),
+    ("truncate", re.compile(r"\bTRUNCATE\b", re.I),
+     "Destructive TRUNCATE requires Adam approval."),
+    ("delete_from", re.compile(r"\bDELETE\s+FROM\b", re.I),
+     "Destructive DELETE FROM requires Adam approval (use soft-delete/archive)."),
+    ("dynamic_execute", re.compile(r"\bEXECUTE\s+(?!FUNCTION\b|PROCEDURE\b)", re.I),
+     "Dynamic SQL EXECUTE cannot be statically verified; rewrite as explicit SQL."),
+]
+
+POSTGRES_LOCK_PATTERNS = [
+    ("non_concurrent_index", re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY\b)", re.I),
+     "Use CREATE INDEX CONCURRENTLY (or create index inside the same migration as a brand-new table) to avoid production write locks."),
+    ("add_not_null_without_default",
+     re.compile(r"\bALTER\s+TABLE\b[^;]*\bADD\s+(?:COLUMN\s+)?(?!CONSTRAINT\b)[^;]*\bNOT\s+NULL\b(?![^;]*\bDEFAULT\b)", re.I),
+     "ADD COLUMN ... NOT NULL without DEFAULT fails on populated tables; add nullable or with a DEFAULT."),
+    ("alter_column_type", re.compile(r"\bALTER\s+TABLE\b[^;]*\bALTER\s+COLUMN\b[^;]*\bTYPE\b", re.I),
+     "ALTER COLUMN ... TYPE rewrites and locks the table; use expand-and-contract or get Adam approval."),
+    ("set_not_null", re.compile(r"\bALTER\s+TABLE\b[^;]*\bALTER\s+COLUMN\b[^;]*\bSET\s+NOT\s+NULL\b", re.I),
+     "SET NOT NULL acquires ACCESS EXCLUSIVE lock unless backed by a validated NOT VALID check constraint."),
+]
+
+CREATE_TABLE_RX = re.compile(
+    r"\bCREATE\s+TABLE\s+(?:IF\s+NOT\s+EXISTS\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
+    re.I,
+)
+ENABLE_RLS_RX = re.compile(
+    r"\bALTER\s+TABLE\s+(?:IF\s+EXISTS\s+)?(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?\s+ENABLE\s+ROW\s+LEVEL\s+SECURITY\b",
+    re.I,
+)
+CREATE_INDEX_TABLE_RX = re.compile(
+    r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?:IF\s+NOT\s+EXISTS\s+)?\S+\s+ON\s+(?:(?:\"public\"|public)\.)?\"?([A-Za-z_][A-Za-z0-9_]*)\"?",
+    re.I,
+)
+
+
+def strip_sql_comments(sql):
+    return re.sub(r"/\*.*?\*/|--[^\n]*", " ", sql, flags=re.S)
+
+
+def split_statements(clean_sql):
+    return [stmt.strip() for stmt in clean_sql.split(";") if stmt.strip()]
+
+
+def expected_rollback_paths(migration_path):
+    p = Path(migration_path)
+    stem = p.stem
+    parent = p.parent
+    return [
+        parent.parent / "rollbacks" / f"{stem}.down.sql",
+        parent / "rollbacks" / f"{stem}.down.sql",
+        parent / f"{stem}.down.sql",
+    ]
+
+
+def lint_sql(sql, engine="supabase", filename="", require_rollback=False, existing_paths=None):
+    clean = strip_sql_comments(sql)
+    stmts = split_statements(clean)
+    errors = []
+    warnings = []
+    created_tables = {m.group(1).lower() for m in CREATE_TABLE_RX.finditer(clean)}
+    rls_tables = {m.group(1).lower() for m in ENABLE_RLS_RX.finditer(clean)}
+
+    for stmt in stmts:
+        for code, rx, msg in DESTRUCTIVE_PATTERNS:
+            if rx.search(stmt):
+                errors.append({"code": code, "file": filename, "message": msg})
+        if engine == "supabase":
+            for code, rx, msg in POSTGRES_LOCK_PATTERNS:
+                if rx.search(stmt):
+                    if code == "non_concurrent_index":
+                        idx_match = CREATE_INDEX_TABLE_RX.search(stmt)
+                        if idx_match and idx_match.group(1).lower() in created_tables:
+                            continue
+                    warnings.append({"code": code, "file": filename, "message": msg})
+
+    if engine == "supabase":
+        for table in sorted(created_tables - rls_tables):
+            errors.append({
+                "code": "missing_rls",
+                "file": filename,
+                "message": f"New Supabase table '{table}' is missing ALTER TABLE {table} ENABLE ROW LEVEL SECURITY;",
+            })
+
+    if require_rollback and filename:
+        candidates = expected_rollback_paths(filename)
+        if existing_paths is not None:
+            found = any(str(c) in existing_paths for c in candidates)
+        else:
+            found = any(c.is_file() for c in candidates)
+        if not found:
+            errors.append({
+                "code": "missing_rollback_file",
+                "file": filename,
+                "message": f"Missing sibling rollback file (expected one of: {', '.join(str(c) for c in candidates)})",
+            })
+
+    classification = "destructive" if any(e["code"] in {p[0] for p in DESTRUCTIVE_PATTERNS} for e in errors) else "additive"
+    return {
+        "file": filename,
+        "engine": engine,
+        "classification": classification,
+        "ok": not errors,
+        "errors": errors,
+        "warnings": warnings,
+    }
+
+
+def main(argv=None):
+    parser = argparse.ArgumentParser(description="Static SQL migration safety, Postgres lock, and RLS linter")
+    parser.add_argument("--engine", choices=("supabase", "d1"), required=True)
+    parser.add_argument("--require-rollback", action="store_true")
+    parser.add_argument("--strict-locks", action="store_true", help="Fail on Postgres lock warnings too")
+    parser.add_argument("--json", action="store_true", dest="as_json")
+    parser.add_argument("files", nargs="*")
+    args = parser.parse_args(argv)
+
+    results = []
+    failed = False
+    for raw in args.files:
+        path = Path(raw)
+        if not path.is_file():
+            continue
+        res = lint_sql(path.read_text(encoding="utf-8", errors="replace"),
+                       engine=args.engine, filename=str(path), require_rollback=args.require_rollback)
+        if not res["ok"] or (args.strict_locks and res["warnings"]):
+            failed = True
+        results.append(res)
+
+    if args.as_json:
+        print(json.dumps({"ok": not failed, "results": results}, indent=2))
+    else:
+        for res in results:
+            for e in res["errors"]:
+                print(f"::error file={e['file']}::[{e['code']}] {e['message']}")
+            for w in res["warnings"]:
+                level = "error" if args.strict_locks else "warning"
+                print(f"::{level} file={w['file']}::[{w['code']}] {w['message']}")
+        if not failed:
+            print(f"sql_migration_lint ({args.engine}): {len(results)} file(s) passed.")
+    return 1 if failed else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
