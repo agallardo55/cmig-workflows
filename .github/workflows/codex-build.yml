@@ -99,6 +99,9 @@ jobs:
       run: npm ci
     - name: Install Codex CLI
       run: npm install -g @openai/codex@0.170.0
+    - name: Install Claude CLI (optional fallback builder on Codex quota limit)
+      continue-on-error: true
+      run: npm install -g @anthropic-ai/claude-code
     - name: Load OPENAI_API_KEY (Infisical /CI via OIDC)
       uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
       with:
@@ -108,6 +111,32 @@ jobs:
         env-slug: prod
         secret-path: /CI
         secret-name: OPENAI_API_KEY
+        domain: https://app.infisical.com
+        export-type: env
+    - name: Load CLAUDE_CODE_OAUTH_TOKEN (Infisical /CI via OIDC, optional fallback)
+      id: claude-fb-oauth
+      continue-on-error: true
+      uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+      with:
+        method: oidc
+        identity-id: baa161ba-3b63-45e0-ab68-a658b83a88fb
+        project-slug: cmig-shared-g-fc-f
+        env-slug: prod
+        secret-path: /CI
+        secret-name: CLAUDE_CODE_OAUTH_TOKEN
+        domain: https://app.infisical.com
+        export-type: env
+    - name: Load ANTHROPIC_API_KEY (Infisical /CI via OIDC, optional fallback)
+      if: steps.claude-fb-oauth.outcome != 'success'
+      continue-on-error: true
+      uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+      with:
+        method: oidc
+        identity-id: baa161ba-3b63-45e0-ab68-a658b83a88fb
+        project-slug: cmig-shared-g-fc-f
+        env-slug: prod
+        secret-path: /CI
+        secret-name: ANTHROPIC_API_KEY
         domain: https://app.infisical.com
         export-type: env
     - name: Preflight OPENAI_API_KEY (no issue changes)
@@ -123,12 +152,13 @@ jobs:
     - name: Run Codex as an unprivileged user (no GitHub or publishing credentials)
       env:
         ISSUE_NUMBER: ${{ needs.select.outputs.issue }}
+        CLAUDE_BUILD_FALLBACK_MODEL: ${{ vars.CLAUDE_BUILD_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
       run: "set -euo pipefail\noutcome=\"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER/outcome.json\"\nif ! python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(\"status\"\
         ) != \"ready\")' \"$outcome\"; then\n  echo \"Nothing for Codex to do (see the prepare step).\"; echo 0 > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"; exit 0\nfi\nagent_home=/home/codex-agent\n\
         bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" setup\nsudo cp -a \"$GITHUB_WORKSPACE\" \"$agent_home/work\"\nsudo mkdir -p \"$agent_home/tmp\" \"$agent_home/builder\"\n\
         sudo cp -a \"$RUNNER_TEMP/codex-out-$ISSUE_NUMBER\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo cp \"$RUNNER_TEMP/trusted/INVARIANTS.md\"\
         \ \"$agent_home/builder/INVARIANTS.md\"\nsudo chown -R codex-agent: \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\"\
-        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" python3 \"$agent_home/builder/codex_build.py\"\
+        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" CLAUDE_BUILD_FALLBACK_MODEL=\"$CLAUDE_BUILD_FALLBACK_MODEL\" python3 \"$agent_home/builder/codex_build.py\"\
         \ agent --issue \"$ISSUE_NUMBER\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$ISSUE_NUMBER\"\nexit \"$rc\"\n"
     - name: Collect the agent hand-off (regular files only)
       if: always()
@@ -252,6 +282,9 @@ jobs:
       run: npm ci
     - name: Install Codex CLI
       run: npm install -g @openai/codex@0.170.0
+    - name: Install Claude CLI (optional fallback builder on Codex quota limit)
+      continue-on-error: true
+      run: npm install -g @anthropic-ai/claude-code
     - name: Load OPENAI_API_KEY (Infisical /CI via OIDC)
       uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
       with:
@@ -261,6 +294,32 @@ jobs:
         env-slug: prod
         secret-path: /CI
         secret-name: OPENAI_API_KEY
+        domain: https://app.infisical.com
+        export-type: env
+    - name: Load CLAUDE_CODE_OAUTH_TOKEN (Infisical /CI via OIDC, optional fallback)
+      id: claude-fix-fb-oauth
+      continue-on-error: true
+      uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+      with:
+        method: oidc
+        identity-id: baa161ba-3b63-45e0-ab68-a658b83a88fb
+        project-slug: cmig-shared-g-fc-f
+        env-slug: prod
+        secret-path: /CI
+        secret-name: CLAUDE_CODE_OAUTH_TOKEN
+        domain: https://app.infisical.com
+        export-type: env
+    - name: Load ANTHROPIC_API_KEY (Infisical /CI via OIDC, optional fallback)
+      if: steps.claude-fix-fb-oauth.outcome != 'success'
+      continue-on-error: true
+      uses: Infisical/secrets-action@d2e351f16c6ca20d17c85e6c992e04bdeb64e87d
+      with:
+        method: oidc
+        identity-id: baa161ba-3b63-45e0-ab68-a658b83a88fb
+        project-slug: cmig-shared-g-fc-f
+        env-slug: prod
+        secret-path: /CI
+        secret-name: ANTHROPIC_API_KEY
         domain: https://app.infisical.com
         export-type: env
     - name: Preflight OPENAI_API_KEY (no issue changes)
@@ -277,12 +336,13 @@ jobs:
     - name: Run Codex as an unprivileged user (no GitHub or publishing credentials)
       env:
         FIX_PR: ${{ inputs.fix_pr }}
+        CLAUDE_BUILD_FALLBACK_MODEL: ${{ vars.CLAUDE_BUILD_FALLBACK_MODEL || 'claude-sonnet-5-5' }}
       run: "set -euo pipefail\noutcome=\"$RUNNER_TEMP/codex-out-$FIX_PR/outcome.json\"\nif ! python3 -I -c 'import json,sys; sys.exit(json.load(open(sys.argv[1])).get(\"status\") !=\
         \ \"ready\")' \"$outcome\"; then\n  echo \"Nothing for Codex to do (see the prepare step).\"; echo 0 > \"$RUNNER_TEMP/agent-exit-$FIX_PR\"; exit 0\nfi\nagent_home=/home/codex-agent\n\
         bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\" setup\nsudo cp -a \"$GITHUB_WORKSPACE\" \"$agent_home/work\"\nsudo mkdir -p \"$agent_home/tmp\" \"$agent_home/builder\"\n\
         sudo cp -a \"$RUNNER_TEMP/codex-out-$FIX_PR\" \"$agent_home/tmp/\"\nsudo cp \"$RUNNER_TEMP/trusted/codex_build.py\" \"$agent_home/builder/codex_build.py\"\nsudo cp \"$RUNNER_TEMP/trusted/INVARIANTS.md\"\
         \ \"$agent_home/builder/INVARIANTS.md\"\nsudo chown -R codex-agent: \"$agent_home\"\nset +e\nAGENT_CWD=\"$agent_home/work\" bash \"$RUNNER_TEMP/trusted/codex_agent_sandbox.sh\"\
-        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" python3 \"$agent_home/builder/codex_build.py\"\
+        \ exec \\\n  RUNNER_TEMP=\"$agent_home/tmp\" CMIG_INVARIANTS_FILE=\"$agent_home/builder/INVARIANTS.md\" CMIG_INVARIANTS_SHA256=\"$CMIG_INVARIANTS_SHA256\" CLAUDE_BUILD_FALLBACK_MODEL=\"$CLAUDE_BUILD_FALLBACK_MODEL\" python3 \"$agent_home/builder/codex_build.py\"\
         \ agent --pr \"$FIX_PR\"\nrc=$?\necho \"$rc\" > \"$RUNNER_TEMP/agent-exit-$FIX_PR\"\nexit \"$rc\"\n"
     - name: Collect the agent hand-off (regular files only)
       if: always()

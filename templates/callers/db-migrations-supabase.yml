@@ -1,0 +1,11 @@
+name: db-migrations-supabase
+on:
+  pull_request:
+    paths: ['supabase/**', 'tests/rls/**']
+  workflow_dispatch:
+permissions: {contents: read}
+jobs:
+  migrations:
+    uses: agallardo55/cmig-workflows/.github/workflows/db-migrations-supabase.yml@v1
+    with: {rls_test_command: 'npm run test:rls'}
+    secrets: inherit
