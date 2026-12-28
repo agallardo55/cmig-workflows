@@ -66,9 +66,22 @@ jobs:
     env:
       CI_MODE: ${{ (github.event_name == 'pull_request' && contains(fromJSON('["opened","synchronize","ready_for_review"]'), github.event.action)) && 'run' || 'confirm' }}
     steps:
-    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+    - name: Check out trusted gate script from the default branch
+      if: ${{ env.CI_MODE == 'confirm' }}
+      uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
+        ref: ${{ github.event.repository.default_branch }}
         persist-credentials: false
+        sparse-checkout: scripts/require_prior_ci.py
+        sparse-checkout-cone-mode: false
+    - name: Stage trusted require_prior_ci (fail-closed)
+      if: ${{ env.CI_MODE == 'confirm' }}
+      run: |
+        if [ ! -f scripts/require_prior_ci.py ]; then
+          echo "::error::scripts/require_prior_ci.py missing on the default branch; cannot verify prior CI."
+          exit 1
+        fi
+        cp scripts/require_prior_ci.py "$RUNNER_TEMP/require_prior_ci.py"
     - name: Confirm a successful ci check already exists on this head
       if: ${{ env.CI_MODE == 'confirm' }}
       env:
@@ -76,7 +89,11 @@ jobs:
         GITHUB_REPOSITORY: ${{ github.repository }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         RUN_ID: ${{ github.run_id }}
-      run: python3 scripts/require_prior_ci.py
+      run: python3 -I "$RUNNER_TEMP/require_prior_ci.py"
+    - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
+      if: ${{ env.CI_MODE == 'run' }}
+      with:
+        persist-credentials: false
     - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce
       if: ${{ env.CI_MODE == 'run' }}
       with:
