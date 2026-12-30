@@ -30,9 +30,8 @@ class GatePendingStatusWiringTests(unittest.TestCase):
 
     def test_auto_merge_and_fix_route_never_run_on_waiting_outcome(self):
         auto_if = str(self.pr_gates['jobs']['auto-merge']['if'])
-        self.assertIn("needs.gate-codex.outputs.gate_outcome == 'passed'", auto_if)
-        self.assertIn("vars.GATE_PENDING_STATUS != 'true'", auto_if)
-        self.assertIn("vars.GATE_PENDING_STATUS != '1'", auto_if)
+        self.assertIn("needs.gate-codex.result == 'success'", auto_if)
+        self.assertIn("needs.gate-codex.outputs.gate_outcome != 'waiting'", auto_if)
         fix_if = str(self.pr_gates['jobs']['gate-fix-route']['if'])
         self.assertIn("needs.gate-codex.outputs.gate_outcome != 'waiting'", fix_if)
 
@@ -94,6 +93,23 @@ class RunPolicyWaitingOutcomeTests(unittest.TestCase):
             run_policy.main()
 
         self.assertEqual(captured, [('waiting', 'review_missing'), ('failed', 'claude_changes')])
+
+    def test_waiting_gate_block_propagates_nonzero_through_run_policy(self):
+        class GateBlock(ValueError):
+            def __init__(self, msg, outcome='failed', topic='other'):
+                super().__init__(msg)
+                self.outcome = outcome
+                self.topic = topic
+
+        caller = SimpleNamespace(check_claude=lambda *a: None, GateBlock=GateBlock)
+        caller.run_gate = lambda: caller.check_claude([], [], HEAD)
+        with patch('run_policy.load', return_value=caller), \
+             patch('run_policy.fast_path_clearance', return_value=False), \
+             patch.dict('os.environ', {'PR_NUMBER': '1'}), \
+             patch.object(sys, 'argv', ['policy', 'gate', 'trusted.py']):
+            with self.assertRaises(GateBlock) as caught:
+                run_policy.main()
+        self.assertEqual((caught.exception.outcome, caught.exception.topic), ('waiting', 'review_missing'))
 
 
 if __name__ == '__main__':

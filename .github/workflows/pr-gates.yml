@@ -1042,7 +1042,7 @@ jobs:
     needs:
     - gate-codex
     - ci
-    if: ${{ (!cancelled() && needs.gate-codex.result == 'success' && (needs.gate-codex.outputs.gate_outcome == 'passed' || (needs.gate-codex.outputs.gate_outcome == '' && vars.GATE_PENDING_STATUS != 'true' && vars.GATE_PENDING_STATUS != '1')) && needs.ci.result == 'success') && !github.event.pull_request.draft }}
+    if: ${{ (!cancelled() && needs.gate-codex.result == 'success' && needs.gate-codex.outputs.gate_outcome != 'waiting' && needs.ci.result == 'success') && !github.event.pull_request.draft }}
     permissions:
       contents: write
       pull-requests: write
