@@ -197,8 +197,11 @@ def main():
             state = verdict(reviews, comments, head)
             if state == 'clean' or (state == 'unknown' and fast_path_clearance(os.environ['PR_NUMBER'], head)):
                 return
+            if state == 'blocked':
+                raise caller.GateBlock('Final current-head Claude verdict is blocked',
+                                       'failed', 'claude_changes')
             raise caller.GateBlock('Final current-head Claude verdict is ' + state,
-                                   'failed', 'claude_changes' if state == 'blocked' else 'review_missing')
+                                   'waiting', 'review_missing')
         caller.check_claude = check
         caller.run_gate()
     elif mode == 'merge':

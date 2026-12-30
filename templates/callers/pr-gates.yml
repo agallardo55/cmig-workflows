@@ -6,7 +6,7 @@ on:
     types: [dismissed]
   workflow_dispatch:
     inputs: {pr_number: {type: number, required: true}, head_sha: {type: string, required: false}}
-permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: read, actions: write, id-token: write}
+permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: write, actions: write, id-token: write}
 jobs:
   gates:
     uses: agallardo55/cmig-workflows/.github/workflows/pr-gates.yml@v1
