@@ -180,7 +180,8 @@ class WiringTests(unittest.TestCase):
 
     def test_own_pr_review_uses_only_base_and_pinned_policy(self):
         workflow = load(ROOT / '.github/workflows/self-review.yml')
-        self.assertIn('ready_for_review', workflow['on']['pull_request_target']['types'])
+        self.assertNotIn('pull_request_target', workflow['on'])
+        self.assertIn('ready_for_review', workflow['on']['pull_request']['types'])
         self.assertIn('workflow_dispatch', workflow['on'])
         job = workflow['jobs']['claude-review']
         self.assertNotIn('write', (job['permissions'].get('contents'), job['permissions'].get('issues')))
