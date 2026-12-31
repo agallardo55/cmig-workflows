@@ -57,7 +57,7 @@ on:
     types: [dismissed]
   workflow_dispatch:
     inputs: {pr_number: {type: number, required: true}, head_sha: {type: string, required: false}}
-permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: read, actions: write, id-token: write}
+permissions: {contents: write, pull-requests: write, issues: write, checks: read, statuses: write, actions: write, id-token: write}
 jobs:
   gates:
     uses: agallardo55/cmig-workflows/.github/workflows/pr-gates.yml@v1
@@ -194,7 +194,8 @@ not credential values. No repository secret is created by this change.
 Owner configuration: https://github.com/agallardo55/cmig-workflows/settings/variables/actions .
 
 self-review.yml listens to opened/synchronize/reopened/ready_for_review on
-pull_request_target and supports explicit dispatch with PR number and expected head.
+pull_request (not pull_request_target, which GitHub restricts by default on
+public repositories) and supports explicit dispatch with PR number and expected head.
 It executes only default-branch files and the SHA-pinned policy, never PR code.
 It reads the PR through GitHub, posts a COMMENTED verdict and verifies the exact
 head; a missing/blocked verdict fails loudly. The sandbox stays enabled and all
