@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: agallardo55/cmig-workflows
-          ref: beeed60eab65502a34630171b20422411bd6eeb7
+          ref: f31c9c1027ec19d624ebe9469163381645e7ef79
           path: .cmig-policy
           persist-credentials: false
           sparse-checkout: scripts

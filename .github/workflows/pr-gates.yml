@@ -239,7 +239,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: beeed60eab65502a34630171b20422411bd6eeb7
+        ref: f31c9c1027ec19d624ebe9469163381645e7ef79
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -294,7 +294,7 @@ jobs:
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import json
         import os
         import subprocess
@@ -332,7 +332,7 @@ jobs:
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import base64
         import os
         import pathlib
@@ -455,7 +455,7 @@ jobs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import os, sys
         sys.path.insert(0, '.cmig-policy/scripts')
         import review_policy as rp
@@ -502,7 +502,7 @@ jobs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import os, sys
         sys.path.insert(0, '.cmig-policy/scripts')
         import review_policy as rp
@@ -532,7 +532,7 @@ jobs:
         FALLBACK_OPENAI_MODEL: ${{ vars.FALLBACK_OPENAI_MODEL || 'gpt-5.4' }}
         IS_BOT_PR: ${{ github.event.pull_request.user.type == 'Bot' && steps.bot-verify.outputs.trusted == 'true' && 'true' || 'false' }}
         DIFF_FILE: ${{ github.event.pull_request.user.type == 'Bot' && steps.bot-verify.outputs.trusted == 'true' && format('{0}/pinned-bot.diff', runner.temp) || '' }}
-      run: python3 .cmig-policy/scripts/fallback_review.py
+      run: python3 -I .cmig-policy/scripts/fallback_review.py
     - name: Confirm trusted review verdict was posted on current head
       id: require-review-posted
       if: steps.review_policy.outputs.run == 'true'
@@ -542,7 +542,7 @@ jobs:
         PR_NUMBER: ${{ github.event.pull_request.number }}
         HEAD_SHA: ${{ github.event.pull_request.head.sha }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import os, sys
         sys.path.insert(0, '.cmig-policy/scripts')
         import review_policy as rp
@@ -584,7 +584,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: beeed60eab65502a34630171b20422411bd6eeb7
+        ref: f31c9c1027ec19d624ebe9469163381645e7ef79
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -614,7 +614,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: beeed60eab65502a34630171b20422411bd6eeb7
+        ref: f31c9c1027ec19d624ebe9469163381645e7ef79
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
@@ -695,7 +695,7 @@ jobs:
         REPO: ${{ github.repository }}
         HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import json
         import os
         import subprocess
@@ -733,7 +733,7 @@ jobs:
         HEAD_SHA: ${{ steps.pr.outputs.head_sha }}
         GH_TOKEN: ${{ github.token }}
       run: |
-        python3 - <<'PY'
+        python3 -I - <<'PY'
         import base64
         import os
         import pathlib
@@ -993,7 +993,7 @@ jobs:
       uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
       with:
         repository: agallardo55/cmig-workflows
-        ref: beeed60eab65502a34630171b20422411bd6eeb7
+        ref: f31c9c1027ec19d624ebe9469163381645e7ef79
         path: .cmig-policy
         persist-credentials: false
         sparse-checkout: scripts
