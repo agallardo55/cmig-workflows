@@ -5,6 +5,6 @@
     "run_policy.py": "25d37996e9f79ba741e9730fe815c063ff4d1a08f265964e5141f7f5042ea838",
     "dependabot_eligibility.py": "5a309c8bc44b5634bd118dd224fef37660eebd817626ece0731e749b1e7fff9f",
     "fallback_review.py": "6f599b2ee4459ac489b37768419f43770b25a341c104714655b141ae38c0fb74",
-    "sql_migration_lint.py": "522fcd6ceec0661b3541d4fabaf997ce28026b3a945e191267f763290f99600b"
+    "sql_migration_lint.py": "4e86986bff21734a2db11cbeab5878b5d3be83fab9e27454480aaf786f9009d0"
   }
 }
