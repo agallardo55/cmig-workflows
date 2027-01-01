@@ -10,6 +10,9 @@ FALLBACK_BOT = 'github-actions[bot]'
 FALLBACK_MARKER = re.compile(
     r'<!--\s*cmig-fallback-review\s+provider=(?:anthropic-api|openai-codex|gemini)\s+head=([a-f0-9]{40})\s*-->'
 )
+FALLBACK_MARKER_LEADING = re.compile(
+    r'\A<!--\s*cmig-fallback-review\s+provider=(?:anthropic-api|openai-codex|gemini)\s+head=([a-f0-9]{40})\s*-->(?:\r?\n|\Z)'
+)
 
 
 def trusted_reviewer_logins():
@@ -28,7 +31,8 @@ def trusted(item, head=None):
     if login == FALLBACK_BOT:
         body = item.get('body') or ''
         matches = FALLBACK_MARKER.findall(body)
-        if len(matches) == 1 and (head is None or matches[0] == head):
+        leading = FALLBACK_MARKER_LEADING.match(body)
+        if len(matches) == 1 and leading and (head is None or leading.group(1) == head):
             return True
     return False
 
