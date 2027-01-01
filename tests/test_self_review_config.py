@@ -82,7 +82,10 @@ class ExplicitRepositoryConfiguration(unittest.TestCase):
             self.assertIn(required_deny, disallowed)
 
         prompt = claude['with']['prompt']
-        self.assertIn(f'gh pr review {pr_expr} --comment --body-file {review_file}', prompt)
+        post_cmd = f'gh pr review {pr_expr} --comment --body-file {review_file}'
+        prompt_lines = [line.strip() for line in prompt.splitlines()]
+        self.assertIn(post_cmd, prompt_lines)
+        self.assertNotIn(f'{post_cmd}.', prompt)
         self.assertIn(review_file, prompt)
 
     def test_verdict_step_stays_strict_and_prints_only_safe_denial_diagnostics(self):

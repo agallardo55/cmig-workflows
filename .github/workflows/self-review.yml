@@ -86,7 +86,7 @@ jobs:
             Use the Write tool to write your review only to .cmig-self-review-${{ steps.guard.outputs.number }}.md
             in the workspace root; never commit it. Post one COMMENTED review using this exact
             single-line command (no extra flags):
-            gh pr review ${{ steps.guard.outputs.number }} --comment --body-file .cmig-self-review-${{ steps.guard.outputs.number }}.md.
+            gh pr review ${{ steps.guard.outputs.number }} --comment --body-file .cmig-self-review-${{ steps.guard.outputs.number }}.md
             Include Reviewed commit: <exact full SHA>.
             End with Changes requested. if fixes are required, otherwise No changes are requested.
             The exact verdict and Reviewed commit lines must be standalone. If posting is denied,
