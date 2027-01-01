@@ -21,26 +21,33 @@ def trusted_reviewer_logins():
     return logins or {'claude[bot]'}
 
 
-def trusted(item, head=None):
+def is_primary_trusted(item):
     user = item.get('user') or {}
-    if user.get('type') != 'Bot':
-        return False
     login = user.get('login')
-    if login in trusted_reviewer_logins():
-        return True
-    if login == FALLBACK_BOT:
-        body = item.get('body') or ''
-        matches = FALLBACK_MARKER.findall(body)
-        leading = FALLBACK_MARKER_LEADING.match(body)
-        if len(matches) == 1 and leading and (head is None or leading.group(1) == head):
-            return True
-    return False
+    return user.get('type') == 'Bot' and login != FALLBACK_BOT and login in trusted_reviewer_logins()
 
 
-def events(reviews, comments, head):
+def is_fallback_trusted(item, head=None):
+    user = item.get('user') or {}
+    if user.get('type') != 'Bot' or user.get('login') != FALLBACK_BOT:
+        return False
+    body = item.get('body') or ''
+    matches = FALLBACK_MARKER.findall(body)
+    leading = FALLBACK_MARKER_LEADING.match(body)
+    return bool(len(matches) == 1 and leading and (head is None or leading.group(1) == head))
+
+
+def trusted(item, head=None):
+    return is_primary_trusted(item) or is_fallback_trusted(item, head)
+
+
+def _collect_events(reviews, comments, head, *, primary_only=False):
     result = []
     for item in reviews + comments:
-        if not trusted(item, head):
+        if primary_only:
+            if not is_primary_trusted(item):
+                continue
+        elif not trusted(item, head):
             continue
         body = item.get('body') or ''
         markers = re.findall(r'^Reviewed commit: ([a-f0-9]{40})\s*$', body, re.M)
@@ -65,13 +72,31 @@ def events(reviews, comments, head):
     return result
 
 
+def events(reviews, comments, head):
+    return _collect_events(reviews, comments, head, primary_only=False)
+
+
+def primary_verdict(reviews, comments, head):
+    """Newest exact-head verdict from primary trusted reviewers (e.g. claude[bot]), or None."""
+    rows = _collect_events(reviews, comments, head, primary_only=True)
+    if not rows:
+        return None
+    rank = {'clean': 0, 'unknown': 1, 'blocked': 2}
+    return max(rows, key=lambda row: (row[0], rank[row[2]]))[2]
+
+
 def verdict(reviews, comments, head):
-    """The final trusted head-bound verdict wins, including unknown/dismissal."""
+    """The final trusted head-bound verdict wins, except a backup comment can never
+    weaken a primary reviewer's newest exact-head blocked or dismissed/unclear verdict."""
     rows = events(reviews, comments, head)
     # Review and issue-comment IDs are unrelated sequences. At equal timestamps
     # choose the stricter verdict, never the larger ID's potentially clean one.
     rank = {'clean': 0, 'unknown': 1, 'blocked': 2}
-    return max(rows, key=lambda row: (row[0], rank[row[2]]))[2] if rows else 'unknown'
+    combined = max(rows, key=lambda row: (row[0], rank[row[2]]))[2] if rows else 'unknown'
+    primary = primary_verdict(reviews, comments, head)
+    if primary is not None and rank[primary] > rank[combined]:
+        return primary
+    return combined
 
 
 def blocked_heads(reviews, comments):

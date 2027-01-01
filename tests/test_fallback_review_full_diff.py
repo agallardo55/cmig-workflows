@@ -87,6 +87,20 @@ def make_subprocess_mock(diff_result, changed_files=1, head_sha=HEAD, state="ope
     def _fake_check_output(cmd, *args, **kwargs):
         nonlocal meta_call_count
         if cmd[:2] == ["gh", "api"]:
+            if "--slurp" in cmd:
+                path = cmd[-1]
+                if "/reviews" in path or "/comments" in path:
+                    encoded = json.dumps([[]])
+                else:
+                    pr_obj = {}
+                    if changed_files is not None:
+                        pr_obj["changed_files"] = changed_files
+                    if head_sha is not None:
+                        pr_obj["head"] = {"sha": head_sha}
+                    if state is not None:
+                        pr_obj["state"] = state
+                    encoded = json.dumps([pr_obj])
+                return encoded if kwargs.get("text") else encoded.encode("utf-8")
             meta_call_count += 1
             if meta_error is not None:
                 raise meta_error
