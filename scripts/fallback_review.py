@@ -16,6 +16,7 @@ Environment:
   IS_BOT_PR             "true" to review diff-only without untrusted PR metadata
 """
 import argparse
+import importlib.util
 import json
 import os
 from pathlib import Path
@@ -327,6 +328,29 @@ def format_review_comment(parsed, head_sha, model, provider="openai-codex"):
     return "\n".join(lines)
 
 
+def _load_sibling_review_policy():
+    policy_path = Path(__file__).resolve().with_name("review_policy.py")
+    existing = sys.modules.get("review_policy")
+    if existing is not None and getattr(existing, "__file__", None):
+        if Path(existing.__file__).resolve() == policy_path:
+            return existing
+    spec = importlib.util.spec_from_file_location("review_policy", policy_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load sibling review_policy.py at {policy_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module
+
+
+def recheck_verdicts_before_post(pr_number, head_sha):
+    """Re-read live PR verdicts right before posting to prevent racing a Claude block."""
+    rp = _load_sibling_review_policy()
+    pr, reviews, comments = rp.snapshot(pr_number)
+    if (pr.get("head") or {}).get("sha") != head_sha:
+        raise RuntimeError("Pull request head moved before posting fallback review")
+    return rp.primary_verdict(reviews, comments, head_sha), rp.verdict(reviews, comments, head_sha)
+
+
 def post_comment(repo, pr_number, body):
     subprocess.run(
         ["gh", "api", "-X", "POST", f"repos/{repo}/issues/{pr_number}/comments", "-f", f"body={body}"],
@@ -385,6 +409,22 @@ def main(argv=None):
     messages = build_messages(repo, pr_number, head_sha, diff_text, rules_text=rules_text, is_bot_pr=is_bot_pr)
     raw = call_openai(api_key, model, messages)
     parsed = parse_verdict_json(raw)
+    try:
+        claude_state, current_state = recheck_verdicts_before_post(pr_number, head_sha)
+    except Exception as exc:
+        print(
+            f"Refused to post fallback review for {repo}#{pr_number} @ {head_sha[:12]}: "
+            f"could not re-verify verdicts ({type(exc).__name__}: {exc})",
+            file=sys.stderr,
+        )
+        return 1
+    if claude_state == "blocked" or (parsed["verdict"] == "clean" and current_state == "blocked"):
+        print(
+            f"Refused to post fallback review ({parsed['verdict']}) for {repo}#{pr_number} @ {head_sha[:12]}: "
+            f"blocking verdict already exists on this head (primary={claude_state}, verdict={current_state})",
+            file=sys.stderr,
+        )
+        return 1
     body = format_review_comment(parsed, head_sha, model)
     if args.dry_run:
         print(body)
