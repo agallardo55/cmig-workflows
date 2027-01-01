@@ -23,9 +23,45 @@ DESTRUCTIVE_PATTERNS = [
      "Destructive TRUNCATE requires Adam approval."),
     ("delete_from", re.compile(r"\bDELETE\s+FROM\b", re.I),
      "Destructive DELETE FROM requires Adam approval (use soft-delete/archive)."),
-    ("dynamic_execute", re.compile(r"\bEXECUTE\s+(?!FUNCTION\b|PROCEDURE\b)", re.I),
-     "Dynamic SQL EXECUTE cannot be statically verified; rewrite as explicit SQL."),
 ]
+
+DYNAMIC_EXECUTE_MSG = "Dynamic SQL EXECUTE cannot be statically verified; rewrite as explicit SQL."
+EXECUTE_TOKEN_RX = re.compile(r"\bEXECUTE\b", re.I)
+PRIVILEGE_EXECUTE_BEFORE_RX = re.compile(
+    r"\b(?:GRANT|REVOKE)(?:\s+GRANT\s+OPTION\s+FOR)?\s+$",
+    re.I,
+)
+PRIVILEGE_EXECUTE_AFTER_RX = re.compile(
+    r"^\s+ON\s+(?:ALL\s+(?:FUNCTIONS|PROCEDURES|ROUTINES)\s+IN\s+SCHEMA|FUNCTIONS?|PROCEDURES?|ROUTINES?)\b",
+    re.I,
+)
+TRIGGER_CREATE_RX = re.compile(
+    r"\bCREATE\s+(?:OR\s+REPLACE\s+)?(?:CONSTRAINT\s+)?TRIGGER\b",
+    re.I,
+)
+TRIGGER_EXECUTE_AFTER_RX = re.compile(
+    r"^\s+(?:FUNCTION|PROCEDURE)\b",
+    re.I,
+)
+
+
+def _has_dynamic_execute(stmt):
+    """Return True if any EXECUTE token in stmt is outside privilege or trigger syntax."""
+    for match in EXECUTE_TOKEN_RX.finditer(stmt):
+        before = stmt[:match.start()]
+        after = stmt[match.end():]
+        if (
+            PRIVILEGE_EXECUTE_BEFORE_RX.search(before)
+            and PRIVILEGE_EXECUTE_AFTER_RX.search(after)
+        ):
+            continue
+        if (
+            TRIGGER_CREATE_RX.search(before)
+            and TRIGGER_EXECUTE_AFTER_RX.search(after)
+        ):
+            continue
+        return True
+    return False
 
 POSTGRES_LOCK_PATTERNS = [
     ("non_concurrent_index", re.compile(r"\bCREATE\s+(?:UNIQUE\s+)?INDEX\s+(?!CONCURRENTLY\b)", re.I),
@@ -84,6 +120,8 @@ def lint_sql(sql, engine="supabase", filename="", require_rollback=False, existi
         for code, rx, msg in DESTRUCTIVE_PATTERNS:
             if rx.search(stmt):
                 errors.append({"code": code, "file": filename, "message": msg})
+        if _has_dynamic_execute(stmt):
+            errors.append({"code": "dynamic_execute", "file": filename, "message": DYNAMIC_EXECUTE_MSG})
         if engine == "supabase":
             for code, rx, msg in POSTGRES_LOCK_PATTERNS:
                 if rx.search(stmt):
@@ -114,7 +152,8 @@ def lint_sql(sql, engine="supabase", filename="", require_rollback=False, existi
                 "message": f"Missing sibling rollback file (expected one of: {', '.join(str(c) for c in candidates)})",
             })
 
-    classification = "destructive" if any(e["code"] in {p[0] for p in DESTRUCTIVE_PATTERNS} for e in errors) else "additive"
+    destructive_codes = {p[0] for p in DESTRUCTIVE_PATTERNS} | {"dynamic_execute"}
+    classification = "destructive" if any(e["code"] in destructive_codes for e in errors) else "additive"
     return {
         "file": filename,
         "engine": engine,
