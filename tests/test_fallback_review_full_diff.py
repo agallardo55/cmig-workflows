@@ -1,12 +1,16 @@
 """Regression tests ensuring fallback_review.py never clears an unread, truncated, empty, or incomplete diff."""
+from contextlib import contextmanager
+import io
 import json
 import os
 from pathlib import Path
+import shutil
 import subprocess
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
+import yaml
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / "scripts"))
@@ -71,18 +75,41 @@ def make_comment_event(body):
     }
 
 
-def make_subprocess_mock(diff_result, changed_files=1, head_sha=HEAD, meta_error=None):
-    """Dispatch mocked `gh api` (PR metadata) and `gh pr diff` calls."""
+def make_subprocess_mock(diff_result, changed_files=1, head_sha=HEAD, state="open",
+                         meta_error=None, after_meta=None):
+    """Dispatch mocked `gh api` (PR metadata) and `gh pr diff` calls.
+
+    Honors subprocess `text=True` vs bytes mode so tests faithfully reflect
+    universal-newline translation and UTF-8 decoding differences.
+    """
+    meta_call_count = 0
+
     def _fake_check_output(cmd, *args, **kwargs):
+        nonlocal meta_call_count
         if cmd[:2] == ["gh", "api"]:
+            meta_call_count += 1
             if meta_error is not None:
                 raise meta_error
-            payload = {"changed_files": changed_files, "head": {"sha": head_sha}}
-            return json.dumps(payload)
+            if meta_call_count >= 2 and after_meta is not None:
+                payload = after_meta
+            else:
+                payload = {}
+                if changed_files is not None:
+                    payload["changed_files"] = changed_files
+                if head_sha is not None:
+                    payload["head"] = {"sha": head_sha}
+                if state is not None:
+                    payload["state"] = state
+            encoded = json.dumps(payload)
+            return encoded if kwargs.get("text") else encoded.encode("utf-8")
         if cmd[:3] == ["gh", "pr", "diff"]:
             if isinstance(diff_result, BaseException):
                 raise diff_result
-            return diff_result
+            raw = diff_result.encode("utf-8") if isinstance(diff_result, str) else diff_result
+            if kwargs.get("text"):
+                # Reproduce Python's text=True universal-newline strict UTF-8 decoding.
+                return raw.decode("utf-8").replace("\r\n", "\n").replace("\r", "\n")
+            return raw
         raise AssertionError(f"Unexpected subprocess command: {cmd}")
 
     return _fake_check_output
@@ -202,7 +229,7 @@ class FallbackReviewFullDiffTests(unittest.TestCase):
 
     def test_fetch_pr_diff_does_not_silently_truncate(self):
         oversized = make_single_file_diff(fr.MAX_DIFF_CHARS + 10)
-        with patch.object(fr.subprocess, "check_output", return_value=oversized):
+        with patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(oversized)):
             got = fr.fetch_pr_diff(REPO, 42)
         self.assertEqual(len(got), len(oversized))
         with tempfile.TemporaryDirectory() as tmp:
@@ -410,7 +437,7 @@ class FallbackReviewFullDiffTests(unittest.TestCase):
             if cmd[:2] == ["gh", "api"]:
                 return meta_calls.pop(0)
             if cmd[:3] == ["gh", "pr", "diff"]:
-                return diff
+                return diff if kwargs.get("text") else diff.encode("utf-8")
             raise AssertionError(f"Unexpected command: {cmd}")
 
         posted = []
@@ -422,7 +449,267 @@ class FallbackReviewFullDiffTests(unittest.TestCase):
         self.assertNotEqual(rc, 0)
         mock_ai.assert_not_called()
         self.assertEqual(len(posted), 1)
-        self._assert_refusal_comment(posted[0], expected_substrings=("head moved during diff fetch",))
+        self._assert_refusal_comment(posted[0], expected_substrings=("head moved",))
+
+    def test_binary_files_differ_line_refuses_without_calling_model(self):
+        # Covers NUL byte in source file, .gitattributes -diff, and image files.
+        for filename in ("src/app.js", "assets/logo.png"):
+            with self.subTest(filename=filename):
+                binary_diff = (
+                    f"diff --git a/{filename} b/{filename}\n"
+                    f"index 1111111..2222222 100644\n"
+                    f"Binary files a/{filename} and b/{filename} differ\n"
+                )
+                posted = []
+                with patch.dict(os.environ, base_env(), clear=True), \
+                     patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(binary_diff, changed_files=1)), \
+                     patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                     patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                    rc = fr.main([])
+                self.assertNotEqual(rc, 0)
+                mock_ai.assert_not_called()
+                self.assertEqual(len(posted), 1)
+                self._assert_refusal_comment(posted[0], expected_substrings=("binary", str(fr.MAX_DIFF_CHARS)))
+
+    def test_git_binary_patch_line_refuses_without_calling_model(self):
+        # Covers pinned bot diffs created with `git diff --binary`.
+        binary_patch = (
+            "diff --git a/src/app.js b/src/app.js\n"
+            "index 1111111..2222222 100644\n"
+            "GIT binary patch\n"
+            "literal 12\n"
+            "TcmZQzU|<0R000000000000000\n"
+        )
+        posted = []
+        with tempfile.TemporaryDirectory() as tmp:
+            diff_path = Path(tmp) / "pinned-bot.diff"
+            diff_path.write_bytes(binary_patch.encode("utf-8"))
+            with patch.dict(os.environ, base_env(diff_file=str(diff_path)), clear=True), \
+                 patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock("", changed_files=1)), \
+                 patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                 patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                rc = fr.main([])
+        self.assertNotEqual(rc, 0)
+        mock_ai.assert_not_called()
+        self.assertEqual(len(posted), 1)
+        self._assert_refusal_comment(posted[0], expected_substrings=("binary", str(fr.MAX_DIFF_CHARS)))
+
+    def test_rename_and_mode_change_without_binary_still_allowed(self):
+        diff = (
+            "diff --git a/old.py b/new.py\n"
+            "similarity index 100%\n"
+            "rename from old.py\n"
+            "rename to new.py\n"
+            "diff --git a/run.sh b/run.sh\n"
+            "old mode 100644\n"
+            "new mode 100755\n"
+        )
+        posted = []
+        with patch.dict(os.environ, base_env(), clear=True), \
+             patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(diff, changed_files=2)), \
+             patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+             patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+            rc = fr.main([])
+        self.assertEqual(rc, 0)
+        mock_ai.assert_called_once()
+        self.assertEqual(len(posted), 1)
+        self.assertEqual(rp.verdict([], [make_comment_event(posted[0])], HEAD), "clean")
+
+    def test_lone_cr_cannot_forge_file_header_from_either_source(self):
+        raw_diff = (
+            b"diff --git a/a.py b/a.py\n"
+            b"index 1111111..2222222 100644\n"
+            b"--- a/a.py\n"
+            b"+++ b/a.py\n"
+            b"@@ -1 +1,2 @@\n"
+            b"+x\rdiff --git a/b.py b/b.py\n"
+        )
+        with self.subTest(source="gh_pr_diff"):
+            posted = []
+            with patch.dict(os.environ, base_env(), clear=True), \
+                 patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(raw_diff, changed_files=2)), \
+                 patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                 patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                rc = fr.main([])
+            self.assertNotEqual(rc, 0)
+            mock_ai.assert_not_called()
+            self.assertEqual(len(posted), 1)
+            self._assert_refusal_comment(posted[0], expected_substrings=("1", "2"))
+
+        with self.subTest(source="diff_file"):
+            posted = []
+            with tempfile.TemporaryDirectory() as tmp:
+                diff_path = Path(tmp) / "pinned-bot.diff"
+                diff_path.write_bytes(raw_diff)
+                with patch.dict(os.environ, base_env(diff_file=str(diff_path)), clear=True), \
+                     patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(b"", changed_files=2)), \
+                     patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                     patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                    rc = fr.main([])
+            self.assertNotEqual(rc, 0)
+            mock_ai.assert_not_called()
+            self.assertEqual(len(posted), 1)
+            self._assert_refusal_comment(posted[0], expected_substrings=("1", "2"))
+
+    def test_invalid_utf8_refuses_with_notice_from_either_source(self):
+        bad_bytes = (
+            b"diff --git a/a.py b/a.py\n"
+            b"index 1111111..2222222 100644\n"
+            b"--- a/a.py\n"
+            b"+++ b/a.py\n"
+            b"@@ -1 +1 @@\n"
+            b"+\xff\xfe\n"
+        )
+        with self.subTest(source="gh_pr_diff"):
+            posted = []
+            with patch.dict(os.environ, base_env(), clear=True), \
+                 patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(bad_bytes, changed_files=1)), \
+                 patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                 patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                rc = fr.main([])
+            self.assertNotEqual(rc, 0)
+            mock_ai.assert_not_called()
+            self.assertEqual(len(posted), 1)
+            self._assert_refusal_comment(posted[0], expected_substrings=("UTF-8", str(fr.MAX_DIFF_CHARS)))
+
+        with self.subTest(source="diff_file"):
+            posted = []
+            with tempfile.TemporaryDirectory() as tmp:
+                diff_path = Path(tmp) / "pinned-bot.diff"
+                diff_path.write_bytes(bad_bytes)
+                with patch.dict(os.environ, base_env(diff_file=str(diff_path)), clear=True), \
+                     patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(b"", changed_files=1)), \
+                     patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                     patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                    rc = fr.main([])
+            self.assertNotEqual(rc, 0)
+            mock_ai.assert_not_called()
+            self.assertEqual(len(posted), 1)
+            self._assert_refusal_comment(posted[0], expected_substrings=("UTF-8", str(fr.MAX_DIFF_CHARS)))
+
+    def test_call_openai_accepts_only_stop_finish_reason(self):
+        @contextmanager
+        def _fake_urlopen(payload_dict):
+            body = json.dumps(payload_dict).encode("utf-8")
+            yield io.BytesIO(body)
+
+        for bad_reason in ("length", "content_filter", None, ""):
+            with self.subTest(finish_reason=bad_reason):
+                choice = {"message": {"content": CLEAN_MODEL_RESPONSE}}
+                if bad_reason is not None:
+                    choice["finish_reason"] = bad_reason
+                with patch.object(
+                    fr.urllib.request, "urlopen", return_value=_fake_urlopen({"choices": [choice]})
+                ):
+                    with self.assertRaises(ValueError):
+                        fr.call_openai("test-key", "gpt-5.4", [])
+
+        good = {"choices": [{"message": {"content": CLEAN_MODEL_RESPONSE}, "finish_reason": "stop"}]}
+        with patch.object(fr.urllib.request, "urlopen", return_value=_fake_urlopen(good)):
+            self.assertEqual(fr.call_openai("test-key", "gpt-5.4", []), CLEAN_MODEL_RESPONSE)
+
+    def test_missing_state_or_head_refuses_before_and_after_fetch(self):
+        diff = make_multi_file_diff(1)
+        cases = [
+            ("missing_state_before", dict(state=None, head_sha=HEAD, after_meta=None), False),
+            ("missing_head_before", dict(state="open", head_sha=None, after_meta=None), False),
+            ("missing_state_after_gh", dict(state="open", head_sha=HEAD, after_meta={"changed_files": 1, "head": {"sha": HEAD}}), False),
+            ("missing_head_after_gh", dict(state="open", head_sha=HEAD, after_meta={"changed_files": 1, "state": "open"}), False),
+            ("missing_state_after_file", dict(state="open", head_sha=HEAD, after_meta={"changed_files": 1, "head": {"sha": HEAD}}), True),
+            ("head_moved_after_file", dict(state="open", head_sha=HEAD, after_meta={"changed_files": 1, "state": "open", "head": {"sha": OTHER_HEAD}}), True),
+        ]
+        for label, mock_kw, use_file in cases:
+            with self.subTest(case=label):
+                posted = []
+                with tempfile.TemporaryDirectory() as tmp:
+                    diff_file = ""
+                    if use_file:
+                        p = Path(tmp) / "bot.diff"
+                        p.write_bytes(diff.encode("utf-8"))
+                        diff_file = str(p)
+                    with patch.dict(os.environ, base_env(diff_file=diff_file), clear=True), \
+                         patch.object(fr.subprocess, "check_output", side_effect=make_subprocess_mock(diff, changed_files=1, **mock_kw)), \
+                         patch.object(fr, "call_openai", return_value=CLEAN_MODEL_RESPONSE) as mock_ai, \
+                         patch.object(fr, "post_comment", side_effect=lambda r, n, b: posted.append(b)):
+                        rc = fr.main([])
+                self.assertNotEqual(rc, 0)
+                mock_ai.assert_not_called()
+                self.assertEqual(len(posted), 1)
+                self._assert_refusal_comment(posted[0])
+
+    def test_review_python_steps_are_isolated_and_ignore_pr_cwd_modules(self):
+        pr_gates = yaml.safe_load((ROOT / ".github/workflows/pr-gates.yml").read_text())
+        review_steps = {s.get("id", s.get("name", "")): s for s in pr_gates["jobs"]["review"]["steps"]}
+        for step_id in (
+            "check-primary-review",
+            "check-secondary-review",
+            "require-review-posted",
+            "bot-verify",
+            "Prepare complete pinned bot diff",
+        ):
+            with self.subTest(step=f"pr-gates:review:{step_id}"):
+                run = review_steps[step_id]["run"]
+                self.assertIn("python3 -I - <<'PY'", run)
+                self.assertNotIn("python3 - <<'PY'", run)
+        self.assertIn(
+            "python3 -I .cmig-policy/scripts/fallback_review.py",
+            review_steps["openai-fallback-review"]["run"],
+        )
+
+        dispatch_steps = {
+            s.get("id", s.get("name", "")): s
+            for s in pr_gates["jobs"]["claude-review-dispatch"]["steps"]
+        }
+        for step_id in ("bot-verify", "Prepare complete pinned bot diff (dispatch)"):
+            with self.subTest(step=f"pr-gates:dispatch:{step_id}"):
+                run = dispatch_steps[step_id]["run"]
+                self.assertIn("python3 -I - <<'PY'", run)
+                self.assertNotIn("python3 - <<'PY'", run)
+
+        self_review = yaml.safe_load((ROOT / ".github/workflows/self-review.yml").read_text())
+        sr_last = self_review["jobs"]["claude-review"]["steps"][-1]["run"]
+        self.assertIn("python3 -I - <<'PY'", sr_last)
+        self.assertNotIn("python3 - <<'PY'", sr_last)
+
+        # Runtime proof: python3 -I - with sys.path.insert(0, '.cmig-policy/scripts')
+        # loads the pinned policy cleanly while ignoring hostile PR-root modules.
+        with tempfile.TemporaryDirectory() as tmp:
+            ws = Path(tmp)
+            policy_dir = ws / ".cmig-policy" / "scripts"
+            shutil.copytree(ROOT / "scripts", policy_dir)
+            (ws / "json.py").write_text('raise RuntimeError("PR json hijack")\n')
+            (ws / "subprocess.py").write_text('raise RuntimeError("PR subprocess hijack")\n')
+            (ws / "sitecustomize.py").write_text('raise RuntimeError("PR sitecustomize hijack")\n')
+            snippet = (
+                "import os, sys\n"
+                "sys.path.insert(0, '.cmig-policy/scripts')\n"
+                "import review_policy as rp\n"
+                "import run_policy\n"
+                "print(rp.verdict([], [], 'a' * 40), callable(run_policy.dependency_clearance))\n"
+            )
+            env = dict(os.environ, PYTHONPATH=str(ws))
+            res = subprocess.run(
+                [sys.executable, "-I", "-"],
+                input=snippet,
+                cwd=ws,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertEqual(res.stdout.strip(), "unknown True")
+            self.assertEqual(res.stderr, "")
+
+            res_fb = subprocess.run(
+                [sys.executable, "-I", ".cmig-policy/scripts/fallback_review.py", "--help"],
+                cwd=ws,
+                env=env,
+                capture_output=True,
+                text=True,
+                check=True,
+            )
+            self.assertIn("fallback", res_fb.stdout.lower())
+            self.assertEqual(res_fb.stderr, "")
 
 
 if __name__ == "__main__":

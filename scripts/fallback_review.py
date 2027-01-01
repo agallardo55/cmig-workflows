@@ -33,7 +33,8 @@ CLEAN_LINE = "No changes are requested."
 BLOCK_LINE = "Changes requested."
 SHA_RX = re.compile(r"^[0-9a-f]{40}$")
 REPO_RX = re.compile(r"^[A-Za-z0-9_.-]+/[A-Za-z0-9_.-]+$")
-DIFF_HEADER_RX = re.compile(r"^diff --git ([^\r\n]+)$", re.M)
+DIFF_HEADER_RX = re.compile(r"^diff --git ([^\r\n]+)\r?$", re.M)
+BINARY_DIFF_LINE_RX = re.compile(r"^(?:Binary files .+ differ|GIT binary patch)\r?$", re.M)
 
 
 class DiffIncompleteError(ValueError):
@@ -91,21 +92,56 @@ def fetch_pr_metadata(repo, pr_number):
     return meta
 
 
+def decode_diff_bytes(raw_bytes, source_label):
+    if not isinstance(raw_bytes, (bytes, bytearray)):
+        raise DiffIncompleteError(f"{source_label} returned non-byte diff content.")
+    try:
+        return bytes(raw_bytes).decode("utf-8", errors="strict")
+    except UnicodeDecodeError as exc:
+        raise DiffIncompleteError(
+            f"{source_label} contains invalid UTF-8 bytes at offset {exc.start}; "
+            "refusing to review undecodable diff content."
+        ) from None
+
+
+def require_pr_state_and_head(meta, head_sha, phase):
+    state = meta.get("state")
+    if not isinstance(state, str) or not state.strip():
+        raise DiffIncompleteError(
+            f"Pull request state is missing from GitHub metadata ({phase}); refusing fallback review."
+        )
+    if state != "open":
+        raise DiffIncompleteError(
+            f"Pull request state is {state!r}, not open ({phase}); refusing fallback review."
+        )
+    head_info = meta.get("head")
+    pr_head = head_info.get("sha") if isinstance(head_info, dict) else None
+    if not isinstance(pr_head, str) or not SHA_RX.fullmatch(pr_head):
+        raise DiffIncompleteError(
+            f"Pull request head SHA is missing or invalid in GitHub metadata ({phase}); refusing fallback review."
+        )
+    if pr_head != head_sha:
+        raise DiffIncompleteError(
+            f"Pull request head moved ({phase}: {pr_head[:12]} != {head_sha[:12]}); "
+            "refusing to review a mismatched diff."
+        )
+
+
 def fetch_pr_diff(repo, pr_number, diff_file=""):
     if diff_file:
         p = Path(diff_file)
         if p.is_symlink() or not p.is_file():
             raise DiffIncompleteError("Pinned diff file is missing or unreadable.")
         try:
-            return p.read_text(encoding="utf-8", errors="replace")
+            raw = p.read_bytes()
         except OSError as exc:
             raise DiffIncompleteError(
                 f"Pinned diff file could not be read ({type(exc).__name__})."
             ) from None
+        return decode_diff_bytes(raw, "Pinned diff file")
     try:
-        return subprocess.check_output(
+        raw = subprocess.check_output(
             ["gh", "pr", "diff", str(pr_number), "--repo", repo],
-            text=True,
             stderr=subprocess.PIPE,
             timeout=60,
         )
@@ -117,6 +153,7 @@ def fetch_pr_diff(repo, pr_number, diff_file=""):
         raise DiffIncompleteError(
             f"Could not fetch pull request diff from GitHub ({type(exc).__name__})."
         ) from None
+    return decode_diff_bytes(raw, "Pull request diff from GitHub")
 
 
 def count_diff_files(diff_text):
@@ -148,6 +185,8 @@ def validate_diff(diff_text, expected_files, limit=MAX_DIFF_CHARS):
     reasons = []
     if diff_chars > limit:
         reasons.append(f"diff size ({diff_chars} chars) exceeds the {limit}-char limit")
+    if BINARY_DIFF_LINE_RX.search(diff_text):
+        reasons.append("diff contains binary or unrendered file contents that cannot be inspected")
     if diff_files != expected_files:
         reasons.append(f"diff covers {diff_files} of {expected_files} changed files")
     if reasons:
@@ -235,9 +274,17 @@ def call_openai(api_key, model, messages, url=OPENAI_URL, timeout=90):
     except Exception as exc:
         raise RuntimeError(f"OpenAI fallback review request failed: {type(exc).__name__}") from None
     choices = data.get("choices") or []
-    if not choices or not isinstance(choices[0].get("message", {}).get("content"), str):
+    first = choices[0] if choices and isinstance(choices[0], dict) else {}
+    message = first.get("message") if isinstance(first.get("message"), dict) else {}
+    content = message.get("content")
+    if not isinstance(content, str):
         raise ValueError("OpenAI fallback review returned empty content")
-    return choices[0]["message"]["content"]
+    finish_reason = first.get("finish_reason")
+    if finish_reason != "stop":
+        raise ValueError(
+            f"OpenAI fallback review did not finish cleanly (finish_reason={finish_reason!r})"
+        )
+    return content
 
 
 def parse_verdict_json(raw_text):
@@ -304,17 +351,7 @@ def main(argv=None):
 
     try:
         pr_meta = fetch_pr_metadata(repo, pr_number)
-        if pr_meta.get("state") and pr_meta.get("state") != "open":
-            raise DiffIncompleteError(
-                f"Pull request state is {pr_meta.get('state')!r}, not open; refusing fallback review."
-            )
-        head_info = pr_meta.get("head")
-        pr_head = head_info.get("sha") if isinstance(head_info, dict) else None
-        if pr_head and pr_head != head_sha:
-            raise DiffIncompleteError(
-                f"Pull request head moved ({pr_head[:12]} != {head_sha[:12]}); "
-                "refusing to review a mismatched diff."
-            )
+        require_pr_state_and_head(pr_meta, head_sha, "before diff fetch")
         expected_files = pr_meta.get("changed_files")
         valid_expected = isinstance(expected_files, int) and not isinstance(expected_files, bool)
         try:
@@ -323,24 +360,13 @@ def main(argv=None):
             if exc.expected_files is None and valid_expected:
                 exc.expected_files = expected_files
             raise
-        if not diff_file:
-            after_meta = fetch_pr_metadata(repo, pr_number)
-            after_head_info = after_meta.get("head")
-            after_head = after_head_info.get("sha") if isinstance(after_head_info, dict) else None
-            if after_meta.get("state") and after_meta.get("state") != "open":
-                raise DiffIncompleteError(
-                    f"Pull request closed during diff fetch (state={after_meta.get('state')!r})."
-                )
-            if after_head and after_head != head_sha:
-                raise DiffIncompleteError(
-                    f"Pull request head moved during diff fetch ({after_head[:12]} != {head_sha[:12]}); "
-                    "refusing to review a mismatched diff."
-                )
-            if after_meta.get("changed_files") != expected_files:
-                raise DiffIncompleteError(
-                    "Pull request changed-file count changed during diff fetch; "
-                    "refusing to review an inconsistent diff."
-                )
+        after_meta = fetch_pr_metadata(repo, pr_number)
+        require_pr_state_and_head(after_meta, head_sha, "after diff fetch")
+        if after_meta.get("changed_files") != expected_files:
+            raise DiffIncompleteError(
+                "Pull request changed-file count changed during diff fetch; "
+                "refusing to review an inconsistent diff."
+            )
         validate_diff(diff_text, expected_files, limit=MAX_DIFF_CHARS)
     except DiffIncompleteError as exc:
         refusal_body = format_incomplete_diff_comment(exc, head_sha)
