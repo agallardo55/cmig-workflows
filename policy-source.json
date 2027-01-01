@@ -1,10 +1,10 @@
 {
-  "commit": "db8db9e2aa6204e31440bcc2802ec36fee40604d",
+  "commit": "beeed60eab65502a34630171b20422411bd6eeb7",
   "sha256": {
-    "review_policy.py": "8e582c1cee61ff9a34524cef1da95bdd97fd6700a34f882004264c266c829e8f",
+    "review_policy.py": "16757061c700e3de00604813b52d2d206bc5ad78ff4a9c1c492cb7beecc81cca",
     "run_policy.py": "25d37996e9f79ba741e9730fe815c063ff4d1a08f265964e5141f7f5042ea838",
     "dependabot_eligibility.py": "5a309c8bc44b5634bd118dd224fef37660eebd817626ece0731e749b1e7fff9f",
-    "fallback_review.py": "6f599b2ee4459ac489b37768419f43770b25a341c104714655b141ae38c0fb74",
+    "fallback_review.py": "e757c4d8194421e2365d3f8537595fff95ce86a2e407cb3ad648fb7ac08aa6b6",
     "sql_migration_lint.py": "522fcd6ceec0661b3541d4fabaf997ce28026b3a945e191267f763290f99600b"
   }
 }
