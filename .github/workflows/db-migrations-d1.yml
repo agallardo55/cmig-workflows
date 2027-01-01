@@ -43,7 +43,7 @@ jobs:
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1
         with:
           repository: agallardo55/cmig-workflows
-          ref: 9fd2216d92d525c40f5bca759f405a424c9e4885
+          ref: 7687623ff882239a5bb8056629fe857f7e0a43ff
           path: .cmig-policy
           persist-credentials: false
           sparse-checkout: scripts
@@ -53,6 +53,7 @@ jobs:
           MIGRATIONS_DIR: ${{ inputs.migrations_dir }}
           REQUIRE_ROLLBACK: ${{ inputs.require_rollback }}
           BASE_SHA: ${{ github.event.pull_request.base.sha || '' }}
+          PR_NUMBER: ${{ github.event.pull_request.number || '' }}
         run: |
           set -euo pipefail
           if [ -n "$BASE_SHA" ]; then
@@ -66,6 +67,11 @@ jobs:
           fi
           ARGS=(--engine d1)
           if [ "$REQUIRE_ROLLBACK" = "true" ]; then ARGS+=(--require-rollback); fi
+          if [ -n "$BASE_SHA" ]; then
+            ARGS+=(--allowlist-base "$BASE_SHA")
+            if [ -n "${GITHUB_REPOSITORY:-}" ]; then ARGS+=(--repo "$GITHUB_REPOSITORY"); fi
+            if [ -n "$PR_NUMBER" ]; then ARGS+=(--pr "$PR_NUMBER"); fi
+          fi
           python3 .cmig-policy/scripts/sql_migration_lint.py "${ARGS[@]}" "${FILES[@]}"
 
       - name: Setup Node.js
