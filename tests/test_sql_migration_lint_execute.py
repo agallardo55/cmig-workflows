@@ -81,6 +81,96 @@ class SqlMigrationLintExecuteTests(unittest.TestCase):
                 self.assertEqual(len(policies), 1)
                 self.assertEqual(policies[0]['with']['ref'], manifest['commit'])
 
+    def test_blocks_nested_comment_and_string_comment_bypasses(self):
+        must_block = [
+            (
+                'nested comment spoofing GRANT and ON FUNCTION in DO block',
+                'DO $$ BEGIN\n  /* /* */ GRANT -- */\n  EXECUTE /* /* */ ON FUNCTION */ v;\nEND $$;',
+                'dynamic_execute',
+            ),
+            (
+                'nested comment spoofing CREATE TRIGGER and FUNCTION in DO block',
+                'DO $$ BEGIN\n  /* /* */ CREATE TRIGGER */ EXECUTE /* /* */ FUNCTION */ v;\nEND $$;',
+                'dynamic_execute',
+            ),
+            (
+                'line comment marker inside string before EXECUTE on same line',
+                "DO $$ BEGIN PERFORM '--'; EXECUTE v; END $$;",
+                'dynamic_execute',
+            ),
+            (
+                'block comment markers inside strings around EXECUTE',
+                "DO $$ BEGIN PERFORM '/*'; EXECUTE v; PERFORM '*/'; END $$;",
+                'dynamic_execute',
+            ),
+            (
+                'E-string with escaped quote and line comment marker before EXECUTE',
+                r"DO $$ BEGIN PERFORM E'\'--'; EXECUTE v; END $$;",
+                'dynamic_execute',
+            ),
+            (
+                'CREATE TRIGGER in string ahead of EXECUTE FUNCTION',
+                "DO $$ BEGIN PERFORM 'CREATE TRIGGER' || ' '; EXECUTE FUNCTION v; END $$;",
+                'dynamic_execute',
+            ),
+            (
+                'CREATE TRIGGER in string same statement ahead of EXECUTE FUNCTION',
+                "SELECT 'CREATE TRIGGER', EXECUTE FUNCTION v;",
+                'dynamic_execute',
+            ),
+            (
+                'CREATE TRIGGER in quoted identifier ahead of EXECUTE FUNCTION',
+                'SELECT "CREATE TRIGGER" EXECUTE FUNCTION v;',
+                'dynamic_execute',
+            ),
+            (
+                'GRANT in quoted identifier ahead of EXECUTE ON FUNCTION',
+                'SELECT "GRANT" EXECUTE ON FUNCTION v;',
+                'dynamic_execute',
+            ),
+            (
+                'single-quoted DO body with EXECUTE',
+                "DO 'BEGIN EXECUTE ''SELECT 1''; END;';",
+                'dynamic_execute',
+            ),
+            (
+                'E-quoted function AS body with EXECUTE',
+                r"CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS E'BEGIN EXECUTE \'SELECT 1\'; END;';",
+                'dynamic_execute',
+            ),
+            (
+                'E-quoted function AS body with hex escape fails closed',
+                r"CREATE FUNCTION f() RETURNS void LANGUAGE plpgsql AS E'BEGIN \x45XECUTE ''SELECT 1''; END;';",
+                'unterminated_sql_token',
+            ),
+            ('unclosed block comment', '/* unclosed comment SELECT 1;', 'unterminated_sql_token'),
+            ('unclosed nested block comment', '/* /* */ still unclosed SELECT 1;', 'unterminated_sql_token'),
+            ('unclosed single-quoted string', "SELECT 'unclosed;", 'unterminated_sql_token'),
+            ('unclosed E-string trailing backslash', r"SELECT E'unclosed\'", 'unterminated_sql_token'),
+            ('unclosed quoted identifier', 'SELECT "unclosed;', 'unterminated_sql_token'),
+            ('unclosed dollar quote', 'DO $$ BEGIN SELECT 1;', 'unterminated_sql_token'),
+            ('unclosed comment inside DO body', 'DO $$ BEGIN /* unclosed END $$;', 'unterminated_sql_token'),
+        ]
+        for label, sql, expected_code in must_block:
+            with self.subTest(case=label):
+                res = sml.lint_sql(sql, engine='supabase', filename='bypass.sql')
+                self.assertFalse(res['ok'], f'failed to block {label!r}: {res}')
+                self.assertEqual(res['classification'], 'destructive', f'expected destructive on {label!r}')
+                codes = [e['code'] for e in res['errors']]
+                self.assertIn(expected_code, codes, f'expected {expected_code} on {label!r}, got {codes}')
+
+    def test_allows_quoted_execute_privilege_name_and_valid_nested_comments(self):
+        cases = [
+            ('has_function_privilege quoted EXECUTE', "SELECT has_function_privilege('anon', 'public.f()', 'EXECUTE');"),
+            ('has_function_privilege inside DO block', "DO $$ BEGIN PERFORM has_function_privilege('anon', 'public.f()', 'EXECUTE'); END $$;"),
+            ('trigger with valid nested block comment', 'CREATE TRIGGER trg BEFORE UPDATE ON public.users /* /* inner */ outer */ FOR EACH ROW EXECUTE FUNCTION private.fn();'),
+            ('E-string escaped backslash closes string before GRANT', r"SELECT E'path\\'; GRANT EXECUTE ON FUNCTION public.f() TO authenticated;"),
+        ]
+        for label, sql in cases:
+            with self.subTest(case=label):
+                res = sml.lint_sql(sql, engine='supabase', filename='safe.sql')
+                self.assertTrue(res['ok'], f'unexpected error on {label!r}: {res}')
+
 
 if __name__ == '__main__':
     unittest.main()
