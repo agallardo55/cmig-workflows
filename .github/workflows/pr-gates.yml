@@ -112,8 +112,18 @@ jobs:
       if: ${{ env.CI_MODE == 'run' }}
     - run: npm test
       if: ${{ env.CI_MODE == 'run' }}
-    - run: npm run build
+    - name: Build
       if: ${{ env.CI_MODE == 'run' }}
+      env:
+        INPUT_VITE_APP_ENV: ${{ inputs.vite_app_env }}
+      run: |
+        vite_app_env="${INPUT_VITE_APP_ENV}"
+        unset INPUT_VITE_APP_ENV
+        if [ -n "${vite_app_env}" ]; then
+          VITE_APP_ENV="${vite_app_env}" npm run build
+        else
+          npm run build
+        fi
     - name: Builder and gate regression tests
       if: ${{ env.CI_MODE == 'run' }}
       run: python3 -m unittest discover -s tests -v
@@ -1061,6 +1071,11 @@ jobs:
         description: Expected PR head SHA; the run skips if the head moved (optional)
         type: string
         required: false
+      vite_app_env:
+        description: Optional VITE_APP_ENV value passed only to the build step for compile-only CI checks (unset when empty)
+        type: string
+        required: false
+        default: ''
     secrets:
       OPENAI_API_KEY:
         required: false
